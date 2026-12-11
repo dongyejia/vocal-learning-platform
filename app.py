@@ -1,0 +1,293 @@
+"""本地声乐课试点。运行 python app.py，教师首次设置凭据见终端。"""
+import datetime as dt
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sqlite3
+import urllib.request
+from getpass import getpass
+from html import escape
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+ROOT = Path(__file__).resolve().parent
+DATA = Path(os.environ.get("VOCAL_DATA", ROOT / "data"))
+DATA.mkdir(exist_ok=True)
+DB = DATA / "class.sqlite"
+DIMS = "气息支持 腔体打开 咬字发音（辅音、元音） 高音发声技术 换声点发声技术 作品风格处理 歌词内容理解表达 舞台表现及表达 其他".split()
+TYPES = "练声 无声练习 读谱视唱 歌词朗诵 打节奏读词 台词正音训练（朗诵） 其他".split()
+def digest(value, salt=None):
+    salt = salt or secrets.token_hex(16)
+    return salt + ":" + hashlib.scrypt(value.encode(), salt=salt.encode(), n=16384, r=8, p=1).hex()
+
+def verify(value, stored):
+    return bool(stored) and hmac.compare_digest(digest(value, stored.split(":")[0]), stored)
+
+def check(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+def setup():
+    with sqlite3.connect(DB) as d:
+        d.executescript("""
+        CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, num TEXT UNIQUE, name TEXT, pass TEXT, recovery TEXT);
+        CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, uid INTEGER, expires INTEGER);
+        CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY,uid INTEGER,day TEXT,kind TEXT,title TEXT);
+        CREATE TABLE IF NOT EXISTS logs(task INTEGER PRIMARY KEY,note TEXT,url TEXT);
+        CREATE TABLE IF NOT EXISTS ratings(uid INTEGER,day TEXT,kind TEXT,note TEXT,PRIMARY KEY(uid,day,kind));
+        CREATE TABLE IF NOT EXISTS extra(uid INTEGER,day TEXT,note TEXT,url TEXT,PRIMARY KEY(uid,day));
+        CREATE TABLE IF NOT EXISTS grants(owner INTEGER,viewer INTEGER,state TEXT,PRIMARY KEY(owner,viewer));
+        CREATE TABLE IF NOT EXISTS docs(id INTEGER PRIMARY KEY,title TEXT,body TEXT,url TEXT);
+        """)
+        if not d.execute("select 1 from users where id=0").fetchone():
+            code = secrets.token_urlsafe(24)
+            d.execute("insert into users values(0,NULL,'教师',NULL,?)",(digest(code),))
+            keyfile = DATA / "teacher-recovery.txt"
+            keyfile.write_text(code, encoding="utf8")
+            print("教师首次设置及找回凭据已保存于", keyfile, flush=True)
+
+def e(x):
+    return escape(str(x), quote=True)
+
+def field(label,name,typ="text",val="",required=True):
+    return f'<label>{e(label)}<input name="{name}" type="{typ}" value="{e(val)}" {"required" if required else ""}></label>'
+
+def form(action,body,button,hidden=None):
+    h="".join(f'<input type="hidden" name="{k}" value="{e(v)}">' for k,v in (hidden or {}).items())
+    return f'<form method="post" action="/{action}">{h}{body}<button>{button}</button></form>'
+
+def select(label,name,items):
+    return f'<label>{label}<select name="{name}">'+''.join(f'<option>{e(i)}</option>' for i in items)+'</select></label>'
+
+def card(title,body):
+    return f'<section><h2>{title}</h2>{body}</section>'
+
+def details(title,body):
+    return f'<details><summary>{title}</summary>{body}</details>'
+
+def media(url):
+    return f' <a href="{e(url)}" rel="noreferrer" target="_blank">打开附件 ↗</a>' if url else ''
+
+def safeurl(s):
+    check(not s or (urlsplit(s).scheme=="https" and urlsplit(s).hostname),"附件请使用完整 HTTPS 分享链接")
+    return s
+
+class Page(BaseHTTPRequestHandler):
+    def html(self,body,status=200):
+        data=('''<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>声乐课 · 学习手记</title><link rel=stylesheet href="/style.css"><header><a href="/">♫　声乐课</a><span>学习手记</span></header><main>'''+body+'</main></html>').encode()
+        self.send_response(status)
+        self.send_header("Content-Type","text/html; charset=utf-8")
+        self.send_header("Cache-Control","no-store")
+        self.send_header("Content-Length",str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def go(self,to,cookie=None):
+        self.send_response(303)
+        if cookie:
+            self.send_header("Set-Cookie",f"session={cookie}; Path=/; HttpOnly; SameSite=Strict")
+        self.send_header("Location",to)
+        self.end_headers()
+
+    def do_GET(self): self.handle_page(False)
+    def do_POST(self): self.handle_page(True)
+
+    def handle_page(self,post):
+        path=urlsplit(self.path)
+        if path.path=="/style.css":
+            self.send_response(200)
+            self.send_header("Content-Type","text/css")
+            self.end_headers()
+            self.wfile.write((ROOT/"style.css").read_bytes())
+            return
+        d=sqlite3.connect(DB)
+        d.row_factory=sqlite3.Row
+        try:
+            cookies=SimpleCookie(self.headers.get("Cookie",""))
+            token=cookies["session"].value if "session" in cookies else ""
+            row=d.execute("select u.* from users u join sessions s on u.id=s.uid where token=? and expires>unixepoch()",(token,)).fetchone()
+            if post:
+                origin=self.headers.get("Origin")
+                check(not origin or urlsplit(origin).netloc==self.headers.get("Host"),"来源无效")
+                size=int(self.headers.get("Content-Length",0))
+                check(0<size<=64000,"表单过长或为空")
+                p=dict(parse_qsl(self.rfile.read(size).decode(),keep_blank_values=True))
+                self.change(d,row,path.path[1:],p,token)
+            else:
+                self.view(d,row,path.path,dict(parse_qsl(path.query)))
+        except (ValueError,KeyError,sqlite3.IntegrityError) as ex:
+            msg="学号已被使用，请核对" if isinstance(ex,sqlite3.IntegrityError) else str(ex)
+            self.html(card("操作未完成",f'<p>{e(msg)}</p><a href="/">返回首页</a>'),400)
+        finally: d.close()
+
+    def change(self,d,user,act,p,token):
+        num=p.get("num","").strip()
+        pw=p.get("password","")
+        if act in ("register","recover"):
+            check(8<=len(pw)<=128,"密码或授权码须为 8–128 个字符")
+        if act=="register":
+            check(num and len(num)<=40 and p["name"].strip(),"请填写姓名和学号")
+            recovery=secrets.token_urlsafe(16)
+            d.execute("insert into users(num,name,pass,recovery) values(?,?,?,?)",(num,p["name"].strip(),digest(pw),digest(recovery)))
+            d.commit()
+            return self.html(card("保存你的找回码",f'<p>忘记密码时使用，请单独保存。</p><code>{recovery}</code><p><a href="/student">去登录</a></p>'))
+        if act in ("login","recover"):
+            teacher=p.get("role")=="teacher"
+            target=d.execute("select * from users where id=0" if teacher else "select * from users where num=?",() if teacher else (num,)).fetchone()
+            if act=="recover":
+                check(target and verify(p["key"],target["recovery"]),"找回码或学号有误")
+                d.execute("update users set pass=? where id=?",(digest(pw),target["id"]))
+                d.execute("delete from sessions where uid=?",(target["id"],))
+            else: check(target and verify(pw,target["pass"]),"登录信息有误")
+            key=secrets.token_urlsafe(32)
+            d.execute("insert into sessions values(?,?,unixepoch()+43200)",(key,target["id"]))
+            d.commit()
+            return self.go("/",key)
+        check(user is not None,"请先登录")
+        uid=user["id"]
+        if act=="logout":
+            d.execute("delete from sessions where token=?",(token,))
+        elif act=="migrate":
+            check(uid and verify(pw,user["pass"]) and num and len(num)<=40,"请核对密码及新学号")
+            d.execute("update users set num=? where id=?",(num,uid))
+        elif act=="request":
+            owner=d.execute("select id from users where num=?",(num,)).fetchone()
+            check(uid and owner and owner[0]!=uid,"请核对目标学生学号")
+            d.execute("insert or ignore into grants values(?,?,'pending')",(owner[0],uid))
+        elif act=="grant":
+            if p["decision"]=="yes":
+                d.execute("update grants set state='allowed' where owner=? and viewer=?",(uid,p["viewer"]))
+            else: d.execute("delete from grants where owner=? and viewer=?",(uid,p["viewer"]))
+        elif act=="doc":
+            check(uid==0,"仅教师可维护资料")
+            d.execute("insert into docs(title,body,url) values(?,?,?)",(p["title"],p["body"],safeurl(p["url"])))
+        else:
+            target=int(p.get("uid",uid))
+            day=dt.date.fromisoformat(p["day"]).isoformat()
+            check(d.execute("select 1 from users where id=? and id>0",(target,)).fetchone(),"学生不存在")
+            check(uid==0 or uid==target,"无权修改此空间")
+            if act=="task":
+                check(uid==0 and p["kind"] in TYPES and p["title"].strip(),"请填写练习内容")
+                d.execute("insert into tasks(uid,day,kind,title) values(?,?,?,?)",(target,day,p["kind"],p["title"]))
+            elif act=="rating":
+                check(uid==0 and p["kind"] in DIMS,"仅教师可评价")
+                d.execute("insert or replace into ratings values(?,?,?,?)",(target,day,p["kind"],p["note"]))
+            elif act in ("log","extra"):
+                check(uid==target,"仅本人可打卡")
+                url=safeurl(p.get("url",""))
+                check(url or p["note"].strip(),"请填写练习记录或附件链接")
+                if act=="extra":
+                    d.execute("insert or replace into extra values(?,?,?,?)",(uid,day,p["note"],url))
+                else:
+                    check(d.execute("select 1 from tasks where id=? and uid=? and day=?",(p["task"],uid,day)).fetchone(),"练习与日期不匹配")
+                    d.execute("insert or replace into logs values(?,?,?)",(p["task"],p["note"],url))
+            elif act=="ai":
+                return self.ai(d,uid,target,day,p)
+            else: raise ValueError("未知操作")
+            d.commit()
+            return self.go("/?"+urlencode({"uid":target,"day":day}))
+        d.commit()
+        self.go("/")
+
+    def ai(self,d,uid,target,day,p):
+        mode=p["mode"]
+        key=os.environ.get("DEEPSEEK_API_KEY")
+        check(key,"尚未配置 DeepSeek API 密钥，请联系教师。")
+        context=""
+        if mode=="课程问答":
+            docs=d.execute("select title,body,url from docs order by id desc limit 40").fetchall()
+            context=json.dumps([list(x) for x in docs],ensure_ascii=False)[:18000]
+        elif mode in ("教师反馈草稿","个人周报"):
+            check(mode!="教师反馈草稿" or uid==0,"仅教师可生成评语")
+            start=(dt.date.fromisoformat(day)-dt.timedelta(days=6)).isoformat() if mode=="个人周报" else day
+            ratings=d.execute("select day,kind,note from ratings where uid=? and day between ? and ?",(target,start,day))
+            tasks=d.execute("select day,kind,title,logs.note from tasks left join logs on tasks.id=logs.task where uid=? and day between ? and ?",(target,start,day))
+            context=json.dumps([list(x) for x in [*ratings,*tasks]],ensure_ascii=False)[:12000]
+        else: check(mode=="通用对话","未知模式")
+        data={"model":os.getenv("DEEPSEEK_MODEL","deepseek-flash"),"messages":[{"role":"system","content":"你是声乐课程助教。课程问答仅依据所给资料，引用来源标题与网址；没有依据时说明。反馈与周报仅引用已有观察，避免虚构听评。"},{"role":"user","content":json.dumps([mode,context,p["question"]],ensure_ascii=False)}],"max_tokens":1000}
+        req=urllib.request.Request("https://api.deepseek.com/chat/completions",data=json.dumps(data).encode(),headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"})
+        try:
+            with urllib.request.urlopen(req,timeout=45) as response:
+                result=json.load(response)["choices"][0]["message"]["content"]
+        except Exception: raise ValueError("AI 服务暂时不可用，请检查模型配置后重试")
+        self.html(card(e(mode),f'<p class="prose">{e(result)}</p><a href="/?uid={target}&day={day}">返回个人主页</a>'))
+    def view(self,d,user,path,q):
+        if not user:
+            if path not in ("/teacher","/student"):
+                return self.html('<article class="cover"><div class="staff" aria-hidden="true">♪　♩　♫　♩</div><h1>声乐学习手记</h1><p>课堂评价、课后练习与每日打卡</p><nav><a class="primary" href="/student">进入学生端</a><a class="secondary" href="/teacher">进入教师端</a></nav></article>')
+            teacher=path=="/teacher"
+            ident="" if teacher else field("学号","num")
+            label="授权码" if teacher else "密码"
+            role={"role":"teacher" if teacher else "student"}
+            body=form("login",ident+field(label,"password","password"),"登录",role)
+            if not teacher:
+                body+=details("首次使用 · 注册学号",form("register",ident+field("姓名","name")+field("自设密码（至少 8 位）","password","password"),"注册"))
+            body+=details("首次设置或重置授权码" if teacher else "找回密码",form("recover",ident+field("教师恢复码（由部署者提供）" if teacher else "注册时保存的找回码","key","password")+field("新"+label+"（至少 8 位）","password","password"),"设置并登录",role))
+            return self.html('<a href="/">‹ 返回首页</a>'+card("教师登录" if teacher else "学生登录",body))
+        uid=user["id"]
+        teacher=uid==0
+        people=d.execute("select id,num,name from users where id>0 order by name").fetchall() if teacher else []
+        target=int(q.get("uid",people[0][0] if people else uid))
+        allowed=teacher or target==uid or d.execute("select 1 from grants where owner=? and viewer=? and state='allowed'",(target,uid)).fetchone()
+        check(allowed,"请先申请查看权限")
+        day=dt.date.fromisoformat(q.get("day",dt.date.today().isoformat())).isoformat()
+        menu=form("logout","","退出登录")
+        body='<div class="top"><strong>'+("教师工作台" if teacher else "学生空间")+'</strong>'+menu+'</div>'
+        if teacher:
+            body+=details("学生名册 · "+str(len(people))+" 人",''.join(f'<p><a href="/?uid={s[0]}">{e(s[2])}　{e(s[1])}</a></p>' for s in people) or '<p>学生注册后会出现在这里。</p>')
+        if target:
+            person=d.execute("select * from users where id=?",(target,)).fetchone()
+            check(person is not None,"找不到该学生")
+            body+=f'<h1>{e(person["name"])}的个人主页</h1><p>学号　{e(person["num"])}</p>'
+            hidden={"uid":target,"day":day}
+            body+=f'<form class="date" method="get"><input type="hidden" name="uid" value="{target}">'+field("学习日期","day","date",day)+'<button>查看日期</button></form>'
+            days=d.execute("select day from tasks where uid=? union select day from ratings where uid=? union select day from extra where uid=? order by day desc",(target,)*3)
+            body+='<nav class="history">'+''.join(f'<a href="/?uid={target}&day={x[0]}">{x[0]}</a>' for x in days)+'</nav>'
+            tasks=d.execute("select tasks.*,logs.note,logs.url from tasks left join logs on tasks.id=logs.task where uid=? and day=? order by tasks.id",(target,day)).fetchall()
+            ratings=dict(d.execute("select kind,note from ratings where uid=? and day=?",(target,day)))
+            body+='<div class="cards">'
+            review=''.join(f'<p><b>{e(k)}</b><br>{e(v)}</p>' for k,v in ratings.items()) or '<p>该日尚无评价。</p>'
+            review+=details("评价维度",'<p>'+'、'.join(DIMS)+'</p>')
+            if teacher: review+=form("rating",select("维度","kind",DIMS)+field("课堂观察或评分","note"),"保存评价",hidden)
+            body+=card("评价体系",review)
+            work=''.join(f'<p><small>{e(t["kind"])}</small><br>{e(t["title"])}</p>' for t in tasks) or '<p>教师尚未布置当日练习。</p>'
+            if teacher: work+=form("task",select("练习类型","kind",TYPES)+field("具体要求","title"),"布置练习",hidden)
+            body+=card("课后练习",work)
+            def entry(title,note,url,task=None):
+                item=f'<h3>{e(title)}</h3><p>{e(note or ("已提交附件" if url else "暂无打卡"))}{media(url)}</p>'
+                if uid==target:
+                    fields=field("练习记录","note",val=note or "",required=False)+field("飞书分享链接（选填）","url","url",url or "",False)
+                    item+=details("更新打卡" if note or url else "填写打卡",form("log" if task else "extra",fields,"保存打卡",{**hidden,"task":task or ""}))
+                return item
+            logs=''.join(entry(t["title"],t["note"],t["url"],t["id"]) for t in tasks)
+            extra=d.execute("select note,url from extra where uid=? and day=?",(target,day)).fetchone()
+            body+=card("练习打卡",logs+entry("其他",*(extra or ("",""))))+'</div>'
+            if uid==target or teacher:
+                modes=["课程问答","通用对话","个人周报"]+(["教师反馈草稿"] if teacher else [])
+                body+=details("AI 助教",form("ai",select("用途","mode",modes)+field("问题或补充要求","question",required=False),"生成回答",hidden))
+        if teacher:
+            body+=details("共享课程知识库",form("doc",field("资料标题","title")+field("供助教引用的正文摘录","body")+field("飞书原文","url","url"),"收录资料"))
+        docs=d.execute("select title,url from docs order by id desc")
+        body+=details("课程资料",''.join(f'<p>{e(t)}{media(u)}</p>' for t,u in docs) or '<p>教师尚未收录资料。</p>')
+        if uid:
+            account=form("migrate",field("新学号","num")+field("当前密码","password","password"),"变更登录学号")
+            body+=details("升学迁移 · 保留个人记录",account)
+            sharing=form("request",field("对方学号","num"),"申请查看个人空间")
+            for s in d.execute("select u.name,u.id,g.state from grants g join users u on u.id=g.viewer where owner=?",(uid,)):
+                sharing+=f'<p>{e(s[0])} · '+("已获授权" if s[2]=="allowed" else "待处理")+'</p>'
+                if s[2]=="pending": sharing+=form("grant","","同意查看",{"viewer":s[1],"decision":"yes"})
+                sharing+=form("grant","","拒绝或撤回",{"viewer":s[1],"decision":"no"})
+            for s in d.execute("select u.name,u.id,g.state from grants g join users u on u.id=g.owner where viewer=?",(uid,)):
+                sharing+=f'<p><a href="/?uid={s[1]}">{e(s[0])}的空间</a></p>' if s[2]=="allowed" else f'<p>{e(s[0])} · 等待同意</p>'
+            body+=details("同学空间与查看授权",sharing)
+        self.html(body)
+
+if __name__=="__main__":
+    setup()
+    port=int(os.getenv("PORT",8765))
+    print(f"声乐学习手记 http://127.0.0.1:{port}",flush=True)
+    ThreadingHTTPServer(("127.0.0.1",port),Page).serve_forever()

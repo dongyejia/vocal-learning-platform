@@ -1,0 +1,58 @@
+"""使用独立临时库验证教师、学生、日期和学号迁移。"""
+import http.cookiejar
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+
+class ClassroomTest(unittest.TestCase):
+    def test_lesson(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.environ["VOCAL_DATA"] = folder
+            import app
+            app.setup()
+            server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Page)
+            base = f"http://127.0.0.1:{server.server_port}"
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            def client():
+                browser = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+                def visit(path, **fields):
+                    data = urllib.parse.urlencode(fields).encode() if fields else None
+                    with browser.open(base + path, data) as response:
+                        return response.read().decode()
+                return visit
+            try:
+                student, teacher, peer = client(), client(), client()
+                pw = "test-password"
+                receipt = student("/register", name="测试甲", num="A01", password=pw)
+                recovery = receipt.split("<code>")[1].split("</code>")[0]
+                student("/login", num="A01", password=pw)
+                teacher("/recover", role="teacher", key=(app.DATA/"teacher-recovery.txt").read_text(), password=pw)
+                day = dict(uid=1, day="2026-12-12")
+                teacher("/task", **day, kind="其他", title="朗诵第二句")
+                teacher("/rating", **day, kind="气息支持", note="句尾稳定")
+                student("/log", **day, task=1, note="已练两遍", url="https://example.feishu.cn/wiki/sample")
+                student("/extra", **day, note="加练", url="")
+                student("/migrate", num="B01", password=pw)
+                student("/logout", submit=1)
+                view = student("/recover", num="B01", key=recovery, password="new-password")
+                self.assertIn("B01", view)
+                self.assertIn("已练两遍", student("/?day=2026-12-12"))
+                self.assertNotIn("已练两遍", student("/?day=2026-12-13"))
+                peer("/register", name="测试乙", num="C01", password=pw)
+                peer("/login", num="C01", password=pw)
+                with self.assertRaises(urllib.error.HTTPError): peer("/?uid=1")
+                peer("/request", num="B01")
+                student("/grant", viewer=2, decision="yes")
+                self.assertIn("句尾稳定",peer("/?uid=1&day=2026-12-12"))
+                student("/grant", viewer=2, decision="no")
+                with self.assertRaises(urllib.error.HTTPError): peer("/?uid=1")
+            finally:
+                server.shutdown()
+                server.server_close()
+
+if __name__ == "__main__":
+    unittest.main()
