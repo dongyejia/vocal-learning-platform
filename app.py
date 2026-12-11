@@ -78,7 +78,7 @@ def safeurl(s):
 
 class Page(BaseHTTPRequestHandler):
     def html(self,body,status=200):
-        data=('''<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>声乐课 · 学习手记</title><link rel=stylesheet href="/style.css"><header><a href="/">♫　声乐课</a><span>学习手记</span></header><main>'''+body+'</main></html>').encode()
+        data=('''<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>声乐课 · 学习手记</title><link rel=stylesheet href="/style.css"><header><a href="/"><i class="mark" aria-hidden="true"></i>声乐课</a><span>学习手记</span></header><main>'''+body+'</main></html>').encode()
         self.send_response(status)
         self.send_header("Content-Type","text/html; charset=utf-8")
         self.send_header("Cache-Control","no-store")
@@ -98,11 +98,12 @@ class Page(BaseHTTPRequestHandler):
 
     def handle_page(self,post):
         path=urlsplit(self.path)
-        if path.path=="/style.css":
+        assets = {"/style.css":"text/css; charset=utf-8", "/resonance.webp":"image/webp"}
+        if path.path in assets:
             self.send_response(200)
-            self.send_header("Content-Type","text/css")
+            self.send_header("Content-Type",assets[path.path])
             self.end_headers()
-            self.wfile.write((ROOT/"style.css").read_bytes())
+            self.wfile.write((ROOT/path.path[1:]).read_bytes())
             return
         d=sqlite3.connect(DB)
         d.row_factory=sqlite3.Row
@@ -218,7 +219,18 @@ class Page(BaseHTTPRequestHandler):
     def view(self,d,user,path,q):
         if not user:
             if path not in ("/teacher","/student"):
-                return self.html('<article class="cover"><div class="staff" aria-hidden="true">♪　♩　♫　♩</div><h1>声乐学习手记</h1><p>课堂评价、课后练习与每日打卡</p><nav><a class="primary" href="/student">进入学生端</a><a class="secondary" href="/teacher">进入教师端</a></nav></article>')
+                return self.html("""
+                    <article class="cover">
+                      <div class="resonance" aria-hidden="true"></div>
+                      <div class="cover-copy">
+                        <h1><span>声乐</span><span>学习手记</span></h1>
+                        <p>课堂评价、课后练习与每日打卡</p>
+                        <nav aria-label="选择身份">
+                          <a class="primary" href="/student">进入学生端 <b aria-hidden="true">↗</b></a>
+                          <a class="secondary" href="/teacher">进入教师端 <b aria-hidden="true">↗</b></a>
+                        </nav>
+                      </div>
+                    </article>""")
             teacher=path=="/teacher"
             ident="" if teacher else field("学号","num")
             label="授权码" if teacher else "密码"
