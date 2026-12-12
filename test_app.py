@@ -41,6 +41,15 @@ class ClassroomTest(unittest.TestCase):
                 self.assertIn("节奏",view)
                 with self.assertRaises(urllib.error.HTTPError):
                     student("/mark-lesson", **day, changes=batch)
+                import base64
+                photo=base64.b64encode(bytes.fromhex("ffd8ffe0ffd9")).decode()
+                student("/avatar",image=photo)
+                self.assertIn("data:image/jpeg;base64,"+photo,teacher("/?uid=1"))
+                student("/avatar",image="")
+                self.assertNotIn("data:image/jpeg;base64,",teacher("/?uid=1"))
+                month=student("/?day=2026-12-12&month=2026-12&panel=review")
+                self.assertIn('aria-label="2026-12-12 有记录"',month)
+                self.assertNotIn('class="history"',month)
                 teacher("/rating", **day, kind="气息支持", status="完成", note="句尾稳定")
                 teacher("/rating", **day, custom="连音", status="执行不到位")
                 self.assertIn("连音",student("/?day=2026-12-12&panel=review"))

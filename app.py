@@ -1,4 +1,6 @@
 """本地声乐课试点。运行 python app.py，教师首次设置凭据见终端。"""
+import base64
+import calendar
 import datetime as dt
 import hashlib
 import hmac
@@ -44,6 +46,7 @@ def setup():
         CREATE TABLE IF NOT EXISTS grants(owner INTEGER,viewer INTEGER,state TEXT,PRIMARY KEY(owner,viewer));
         CREATE TABLE IF NOT EXISTS docs(id INTEGER PRIMARY KEY,title TEXT,body TEXT,url TEXT);
         """)
+        d.execute("create table if not exists avatars(uid integer primary key,image text not null)")
         d.execute("create table if not exists rating_tags(name text primary key)")
         if "status" not in {r[1] for r in d.execute("pragma table_info(ratings)")}:
             d.execute("alter table ratings add column status text")
@@ -79,6 +82,28 @@ def media(url):
 def safeurl(s):
     check(not s or (urlsplit(s).scheme=="https" and urlsplit(s).hostname),"附件请使用完整 HTTPS 分享链接")
     return s
+
+def avatar(name,image):
+    content=f'<img src="data:image/jpeg;base64,{e(image)}" alt="">' if image else e(name.strip()[-2:])
+    return f'<span class="avatar" aria-hidden="true">{content}</span>'
+
+def lesson_calendar(target, day, panel, month, marked):
+    selected=dt.date.fromisoformat(day)
+    first=dt.date.fromisoformat(month+"-01") if month else selected.replace(day=1)
+    def link(**params):
+        return "/?"+e(urlencode({"uid":target,"panel":panel,"day":day,**params}))
+    previous=(first-dt.timedelta(days=1)).replace(day=1) if first.year>1 or first.month>1 else first
+    last=first.replace(day=calendar.monthrange(first.year,first.month)[1])
+    following=last+dt.timedelta(days=1) if last<dt.date.max else first
+    nav=f'<nav><a aria-label="上个月" href="{link(month=previous.isoformat()[:7])}">‹</a><strong>{first.year} 年 {first.month} 月</strong><a aria-label="下个月" href="{link(month=following.isoformat()[:7])}">›</a></nav>'
+    cells="".join(f'<span>{w}</span>' for w in "一二三四五六日")
+    cells+='<i></i>'*first.weekday()
+    for number in range(1,last.day+1):
+        date=first.replace(day=number).isoformat()
+        flag="有记录" if date in marked else "暂无记录"
+        current=' aria-current="date"' if date==day else ""
+        cells+=f'<a data-mark="{flag}" aria-label="{date} {flag}"{current} href="{link(day=date)}">{number}</a>'
+    return f'<details class="calendar" {"open" if month else ""}><summary>学习日期　<strong>{e(day)}</strong></summary>{nav}<div class="month-grid">{cells}</div><small>圆点表示当天有学习记录</small></details>'
 
 class Page(BaseHTTPRequestHandler):
     def html(self,body,status=200):
@@ -145,6 +170,8 @@ class Page(BaseHTTPRequestHandler):
             target=d.execute("select * from users where id=0" if teacher else "select * from users where num=?",() if teacher else (num,)).fetchone()
             if act=="recover":
                 check(target and verify(p["key"],target["recovery"]),"找回码或学号有误")
+                if teacher and p.get("intent")=="setup":
+                    check(not target["pass"],"已设置授权码，请使用找回授权码入口")
                 d.execute("update users set pass=? where id=?",(digest(pw),target["id"]))
                 d.execute("delete from sessions where uid=?",(target["id"],))
             else: check(target and verify(pw,target["pass"]),"登录信息有误")
@@ -156,6 +183,13 @@ class Page(BaseHTTPRequestHandler):
         uid=user["id"]
         if act=="logout":
             d.execute("delete from sessions where token=?",(token,))
+        elif act=="avatar":
+            image=p.get("image","")
+            if image:
+                data=base64.b64decode(image,validate=True)
+                check(len(data)<=32000 and data.startswith(bytes.fromhex("ffd8ff")) and data.endswith(bytes.fromhex("ffd9")),"请选择有效照片")
+                d.execute("insert or replace into avatars values(?,?)",(uid,image))
+            else: d.execute("delete from avatars where uid=?",(uid,))
         elif act=="migrate":
             check(uid and verify(pw,user["pass"]) and num and len(num)<=40,"请核对密码及新学号")
             d.execute("update users set num=? where id=?",(num,uid))
@@ -266,8 +300,13 @@ class Page(BaseHTTPRequestHandler):
             role={"role":"teacher" if teacher else "student"}
             body=form("login",ident+field(label,"password","password"),"登录",role)
             if teacher:
-                body+=details("首次设置或重置授权码",form("recover",field("教师恢复码","key","password")+field("新授权码（至少 8 位）","password","password"),"设置并登录",role))
-                title="教师登录"
+                mode=q.get("mode","login")
+                title={"setup":"首次设置授权码","recover":"找回授权码"}.get(mode,"教师登录")
+                if mode in ("setup","recover"):
+                    body=form("recover",field("教师恢复码","key","password")+field("新授权码（至少 8 位）","password","password"),"设置并登录" if mode=="setup" else "重置并登录",{**role,"intent":mode})+'<a class="auth-help" href="/teacher">返回登录</a>'
+                else:
+                    body=body.replace("<button>登录",'<a class="auth-help" href="/teacher?mode=recover">忘记授权码？</a><button>登录')
+                    body+='<a class="auth-help" href="/teacher?mode=setup">首次使用 · 设置授权码</a>'
             else:
                 mode=q.get("mode","login")
                 title={"register":"学生注册","recover":"找回密码"}.get(mode,"学生登录")
@@ -286,26 +325,31 @@ class Page(BaseHTTPRequestHandler):
             return self.html('<a href="/">‹ 返回首页</a>'+card(title,body))
         uid=user["id"]
         teacher=uid==0
-        people=d.execute("select id,num,name from users where id>0 order by name").fetchall() if teacher else []
+        people=d.execute("select id,num,name,image from users left join avatars on uid=id where id>0 order by name").fetchall() if teacher else []
         target=int(q.get("uid",people[0][0] if people else uid))
         allowed=teacher or target==uid or d.execute("select 1 from grants where owner=? and viewer=? and state='allowed'",(target,uid)).fetchone()
         check(allowed,"请先申请查看权限")
         day=dt.date.fromisoformat(q.get("day",dt.date.today().isoformat())).isoformat()
         menu=form("logout","","退出登录")
-        body='<div class="top"><strong>'+("教师工作台" if teacher else "学生空间")+'</strong>'+menu+'</div>'
+        image=d.execute("select image from avatars where uid=?",(uid,)).fetchone()
+        change_avatar='<label>选择照片<input type="file" accept="image/*" data-photo></label><span role="status"></span><input type="hidden" name="image">'
+        profile=details(avatar(user["name"],image[0] if image else None)+'<span>我的头像</span>',
+                        '<form method="post" action="/avatar" data-avatar>'+change_avatar+'<button disabled>保存头像</button></form>'+
+                        (form("avatar","","恢复姓名头像",{"image":""}) if image else ""))
+        body='<div class="top"><strong>'+("教师工作台" if teacher else "学生空间")+'</strong>'+menu+'</div>'+profile
         if teacher:
-            body+=details("学生名册 · "+str(len(people))+" 人",''.join(f'<p><a href="/?uid={s[0]}">{e(s[2])}　{e(s[1])}</a></p>' for s in people) or '<p>学生注册后会出现在这里。</p>')
+            body+=details("学生名册 · "+str(len(people))+" 人",''.join(f'<p><a href="/?uid={s[0]}">{avatar(s[2],s[3])} {e(s[2])}　{e(s[1])}</a></p>' for s in people) or '<p>学生注册后会出现在这里。</p>')
         if target:
             person=d.execute("select * from users where id=?",(target,)).fetchone()
             check(person is not None,"找不到该学生")
-            body+=f'<h1>{e(person["name"])}的个人主页</h1><p>学号　{e(person["num"])}</p>'
+            picture=d.execute("select image from avatars where uid=?",(target,)).fetchone()
+            body+=f'<h1>{avatar(person["name"],picture[0] if picture else None)} {e(person["name"])}的个人主页</h1><p>学号　{e(person["num"])}</p>'
             panels={"review":"评价体系","practice":"课后练习","checkin":"练习打卡"}
             panel=q.get("panel","review" if teacher else "practice")
             if panel not in panels: panel="practice"
             hidden={"uid":target,"day":day}
-            body+=f'<form class="date" method="get"><input type="hidden" name="panel" value="{panel}"><input type="hidden" name="uid" value="{target}">'+field("学习日期","day","date",day)+'<button>查看日期</button></form>'
-            days=d.execute("select day from tasks where uid=? union select day from ratings where uid=? union select day from extra where uid=? order by day desc",(target,)*3)
-            body+='<nav class="history">'+''.join(f'<a href="/?uid={target}&amp;day={x[0]}&amp;panel={panel}">{x[0]}</a>' for x in days)+'</nav>'
+            days=d.execute("select day from tasks where uid=? union select day from ratings where uid=? union select day from extra where uid=?",(target,)*3)
+            body+=lesson_calendar(target,day,panel,q.get("month"),{x[0] for x in days})
             tasks=d.execute("select tasks.*,logs.note,logs.url from tasks left join logs on tasks.id=logs.task where uid=? and day=? order by tasks.id",(target,day)).fetchall()
             ratings=d.execute("select kind,status,note from ratings where uid=? and day=? order by rowid",(target,day)).fetchall()
             navigation=""

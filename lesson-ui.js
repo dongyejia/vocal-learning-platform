@@ -57,3 +57,24 @@ document.addEventListener("click", event => {
   });
   paint();sheet.showModal();
 });
+document.addEventListener("change",async event=>{
+  const input=event.target.closest("[data-photo]");
+  if(!input)return;
+  const form=input.form,save=form.querySelector("button"),info=form.querySelector("[role=status]");
+  save.disabled=true;form.elements.image.value="";
+  const file=input.files[0];if(!file)return;
+  const url=URL.createObjectURL(file);
+  try{
+    const photo=new Image();photo.src=url;await photo.decode();
+    if(input.files[0]!==file)return;
+    const canvas=document.createElement("canvas");canvas.width=canvas.height=160;
+    const size=Math.min(photo.width,photo.height);
+    const ctx=canvas.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,160,160);
+    ctx.drawImage(photo,(photo.width-size)/2,(photo.height-size)/2,size,size,0,0,160,160);
+    const jpeg=canvas.toDataURL("image/jpeg",.76);
+    form.elements.image.value=jpeg.split(",")[1];
+    const thumb=new Image();thumb.src=jpeg;thumb.alt="头像预览";thumb.width=thumb.height=56;
+    info.replaceChildren(thumb);save.disabled=false;
+  }catch{info.textContent="照片未能读取，请选择 JPG 或 PNG 图片。"}
+  finally{URL.revokeObjectURL(url)}
+});
