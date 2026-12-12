@@ -138,7 +138,8 @@ async function visit(path, method="GET", fields="") {
       history.replaceState(null,"","#"+result.path);
       notice.hidden=persistent;
       if(!persistent) notice.textContent="临时预览：当前浏览器限制本机存储，关闭页面后记录会清空。";
-      window.scrollTo(0,0);
+      const latest = main.querySelector(".reply:last-child");
+      if (latest) latest.scrollIntoView({block:"start"}); else window.scrollTo(0,0);
     });
   } catch(error) {
     console.error(error);

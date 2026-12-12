@@ -115,3 +115,36 @@ document.addEventListener("click",event=>{
   form.onsubmit=()=>{if(location.pathname.includes("/preview/"))queueMicrotask(()=>sheet.close())};
   sheet.showModal();
 });
+/* Schedule each editorial beat once; no continuous scroll callback. */
+(()=>{
+ const reduce=matchMedia("(prefers-reduced-motion: reduce)");
+ const main=document.querySelector("main");
+ if(!main)return;
+ let observer;
+ function setup(){
+   observer?.disconnect();
+   for(const section of main.querySelectorAll(".cards > section")){
+     if(section.querySelector(".module-word"))continue;
+     const word=document.createElement("span");word.className="module-word";word.lang="en";word.setAttribute("aria-hidden","true");
+     word.textContent=section.querySelector("h2")?.textContent==="评价体系"?"Review.":"Practice.";
+     section.prepend(word);
+   }
+   if(reduce.matches || !("IntersectionObserver" in window))return;
+   observer=new IntersectionObserver(entries=>{for(const entry of entries){
+     if(!entry.isIntersecting)continue;
+     observer.unobserve(entry.target);
+     const head=entry.target.querySelector(".module-word,h2");
+     head?.animate([{clipPath:"inset(0 0 100%)",transform:"translateY(36px) scaleY(.72)"},{clipPath:"inset(0)",transform:"none"}],{duration:1350,easing:"cubic-bezier(.16,1,.3,1)"});
+     [...entry.target.children].filter(el=>el!==head).slice(0,12).forEach((el,i)=>el.animate([{transform:"translateY(25px)",clipPath:"inset(0 0 92%)"},{transform:"none",clipPath:"inset(0)"}],{duration:1000,delay:160+i*85,easing:"cubic-bezier(.16,1,.3,1)",fill:"backwards"}));
+   }},{threshold:0});
+   main.querySelectorAll(".chapter,.cards > section").forEach(s=>observer.observe(s));
+ }
+ setup();new MutationObserver(setup).observe(main,{childList:true});
+ document.addEventListener("submit",event=>{
+   if(event.target.getAttribute("action")!=="/ai")return;
+   const log=document.querySelector(".conversation");
+   const msg=document.createElement("p");msg.className="bubble user";msg.textContent=event.target.elements.question.value.trim()||event.target.elements.mode.value;
+   const wait=document.createElement("small");wait.setAttribute("role","status");wait.textContent="助教正在回复…";
+   log?.append(msg,wait);
+ });
+})();

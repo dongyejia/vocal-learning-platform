@@ -6,6 +6,8 @@ import app
 
 
 class PreviewRequest(app.Page):
+    demo_chat = True
+
     def __init__(self, path, data, session):
         self.path = path
         self.rfile = io.BytesIO(data.encode())

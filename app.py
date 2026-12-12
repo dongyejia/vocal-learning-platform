@@ -44,6 +44,8 @@ def setup():
         CREATE TABLE IF NOT EXISTS ratings(uid INTEGER,day TEXT,kind TEXT,note TEXT,PRIMARY KEY(uid,day,kind));
         CREATE TABLE IF NOT EXISTS extra(uid INTEGER,day TEXT,note TEXT,url TEXT,PRIMARY KEY(uid,day));
         CREATE TABLE IF NOT EXISTS grants(owner INTEGER,viewer INTEGER,state TEXT,PRIMARY KEY(owner,viewer));
+        CREATE TABLE IF NOT EXISTS chat_turns(id INTEGER PRIMARY KEY,owner INTEGER,student INTEGER,day TEXT,mode TEXT,question TEXT,answer TEXT);
+        CREATE INDEX IF NOT EXISTS chat_scope ON chat_turns(owner,student,day,id);
         CREATE TABLE IF NOT EXISTS docs(id INTEGER PRIMARY KEY,title TEXT,body TEXT,url TEXT);
         """)
         d.execute("create table if not exists avatars(uid integer primary key,image text not null)")
@@ -289,20 +291,24 @@ class Page(BaseHTTPRequestHandler):
         person=d.execute("select name from users where id=?",(target,)).fetchone()
         check(person is not None,"学生不存在")
         back="/?"+urlencode(values)
-        body=f'<a href="{e(back)}">‹ 返回学习空间</a><h1>AI 助教</h1>'
-        if target: body+=f'<p>{e(person[0])} · 学习日期 {e(day)}</p>'
-        choices='<fieldset class="ai-modes"><legend>想做什么？</legend>'
-        for m in modes:
-            checked="checked" if m==mode else ""
-            choices+=f'<label><input type="radio" name="mode" value="{e(m)}" {checked}><span>{e(m)}</span></label>'
-        choices+='</fieldset><label>问题或补充要求<textarea name="question" rows="3" maxlength="4000" placeholder="周报和反馈草稿可直接生成">'+e(question)+'</textarea></label>'
-        body+=form("ai",choices,"发送",values)
-        if answer: body+=card(e(mode),f'<p class="prose">{e(answer)}</p>')
+        history=d.execute("select mode,question,answer from (select * from chat_turns where owner=? and student=? and day=? order by id desc limit 30) order by id",(uid,target,day)).fetchall()
+        if history and not question and not answer and not error: mode=history[-1]["mode"]
+        body=f'<div class="chat"><div class="chat-bar"><a href="{e(back)}">‹ 学习空间</a><strong>AI 助教</strong></div>'
+        if target: body+=f'<p class="chat-context">{e(person[0])} · {e(day)}</p>'
+        body+='<div class="conversation" aria-label="对话记录">'
+        if not history: body+='<div class="chat-welcome"><span aria-hidden="true">✳</span><h1>今天想练什么？</h1></div>'
+        for turn in history:
+            body+=f'<p class="bubble user">{e(turn["question"])}</p><article class="reply"><small>助教 · {e(turn["mode"])}</small><p>{e(turn["answer"])}</p></article>'
+        body+='</div>'
         if error: body+=f'<p role="status">{e(error)}</p>'
-        elif not os.environ.get("DEEPSEEK_API_KEY"): body+='<p class="ai-status">当前环境尚未连接 DeepSeek，可先浏览课程资料。</p>'
+        if getattr(self,"demo_chat",False): body+='<small>本机演示回复 · 使用当前练习记录</small>'
+        elif not os.environ.get("DEEPSEEK_API_KEY"): body+='<small>当前服务尚未连接 DeepSeek。</small>'
         docs=d.execute("select title,url from docs order by id desc")
         body+=details("课程知识库","".join(f'<p>{e(t)}{media(u)}</p>' for t,u in docs) or "<p>尚未收录资料。</p>")
         if uid==0: body+=details("收录课程资料",form("doc",field("资料标题","title")+field("正文摘录","body")+field("飞书原文","url","url"),"保存资料",values))
+        options="".join(f'<option {"selected" if m==mode else ""}>{e(m)}</option>' for m in modes)
+        composer=f'<label>对话用途<select name="mode">{options}</select></label><textarea aria-label="消息" name="question" rows="2" maxlength="4000" placeholder="发消息或继续追问…">{e(question if error else "")}</textarea>'
+        body+='<div class="composer">'+form("ai",composer,"发送 ↑",values)+'</div></div>'
         return self.html(body)
 
     def ai(self,d,uid,target,day,p):
@@ -315,7 +321,7 @@ class Page(BaseHTTPRequestHandler):
             check(target and (uid==0 or (mode=="个人周报" and uid==target)),"无权生成该内容")
         if mode in ("课程问答","通用对话") and not question:
             return display(error="请输入想问的问题。")
-        if not key: return display(error="当前环境尚未连接 DeepSeek。你的问题已保留。")
+        if not key and not getattr(self,"demo_chat",False): return display(error="当前环境尚未连接 DeepSeek。你的问题已保留。")
         context=""
         if mode=="课程问答":
             docs=d.execute("select title,body,url from docs order by id desc limit 40").fetchall()
@@ -328,12 +334,29 @@ class Page(BaseHTTPRequestHandler):
             context=json.dumps([list(x) for x in [*ratings,*tasks]],ensure_ascii=False)[:12000]
         else: check(mode=="通用对话","未知模式")
         data={"model":os.getenv("DEEPSEEK_MODEL","deepseek-flash"),"messages":[{"role":"system","content":"你是声乐课程助教。课程问答仅依据所给资料，引用来源标题与网址；没有依据时说明。反馈与周报仅引用已有观察，避免虚构听评。"},{"role":"user","content":json.dumps([mode,context,p["question"]],ensure_ascii=False)}],"max_tokens":1000}
-        req=urllib.request.Request("https://api.deepseek.com/chat/completions",data=json.dumps(data).encode(),headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"})
-        try:
-            with urllib.request.urlopen(req,timeout=45) as response:
-                result=json.load(response)["choices"][0]["message"]["content"]
-        except Exception: return display(error="AI 服务暂时不可用，请稍后重试。")
-        return display(answer=result)
+        prompt=question or ("汇总本周练习" if mode=="个人周报" else "起草本节反馈")
+        recent=d.execute("select question,answer from chat_turns where owner=? and student=? and day=? and mode=? order by id desc limit 6",(uid,target,day,mode)).fetchall()
+        turns=[]
+        for item in reversed(recent):
+            turns.extend([{"role":"user","content":item["question"]},{"role":"assistant","content":item["answer"]}])
+        data["messages"][1:1]=turns
+        if getattr(self,"demo_chat",False):
+            if mode=="课程问答":
+                titles=[doc[0] for doc in json.loads(context or "[]")] if len(context)<18000 else []
+                result="课程库已收录："+ "、".join(titles) if titles else "课程库暂无可引用的资料。教师可先收录飞书资料。"
+            elif mode in ("个人周报","教师反馈草稿"):
+                records=json.loads(context) if len(context)<12000 else []
+                result="当前可参考的记录："+"；".join(str(row[1]) for row in records[:8]) if records else "所选时段暂无可供总结的记录。"
+            else: result="这是对话预览。真实的声乐问答在服务器接入 DeepSeek 后启用。"
+        else:
+            req=urllib.request.Request("https://api.deepseek.com/chat/completions",data=json.dumps(data).encode(),headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"})
+            try:
+                with urllib.request.urlopen(req,timeout=45) as response:
+                    result=json.load(response)["choices"][0]["message"]["content"]
+            except Exception: return display(error="AI 服务暂时不可用，请稍后重试。")
+        d.execute("insert into chat_turns(owner,student,day,mode,question,answer) values(?,?,?,?,?,?)",(uid,target,day,mode,prompt,result))
+        d.commit()
+        return self.go("/assistant?"+urlencode({"uid":target,"day":day}))
     def view(self,d,user,path,q):
         if not user:
             if path not in ("/teacher","/student"):
@@ -348,7 +371,9 @@ class Page(BaseHTTPRequestHandler):
                           <a class="secondary" href="/teacher">进入教师端 <b aria-hidden="true">↗</b></a>
                         </nav>
                       </div>
-                    </article>""")
+                    </article>
+                    <section class="chapter"><h2 lang="en">Practice.</h2><div class="chapter-card"><h3>课后练习</h3><p>按日期领取任务，完成一项，打卡一项。</p></div><div class="chapter-card"><h3>自主加练</h3><p>把额外练习和作品留在当天的学习记录里。</p></div></section>
+                    <section class="chapter dark"><h2 lang="en">Review.</h2><div class="chapter-card"><h3>课堂评价</h3><p>从气息支持到作品表达，查看教师为本节课标记的要点。</p></div><div class="chapter-card"><h3>AI 助教</h3><p>结合课程资料提问，回顾一周的练习。</p></div></section>""")
             teacher=path=="/teacher"
             ident="" if teacher else field("学号","num")
             label="授权码" if teacher else "密码"
