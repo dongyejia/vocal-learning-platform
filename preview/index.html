@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>声乐学习手记 · 移动预览</title>
+<link rel="stylesheet" href="../style.css"><style>.resonance{background-image:url("../resonance.webp")}header span{font-size:13px}textarea{width:100%;padding:12px;font:inherit}nav a{margin-right:6px}</style>
+<header><a href="#home"><i class="mark" aria-hidden="true"></i>声乐课</a><span>示例预览 · 本机保存</span></header><main></main>
+<script>
+const main=document.querySelector('main');
+const home='<article class="cover"><div class="resonance" aria-hidden="true"></div><div class="cover-copy"><h1><span>声乐</span><span>学习手记</span></h1><p>课堂评价、课后练习与每日打卡</p><nav><a class="primary" href="#student">体验学生端 ↗</a><a class="secondary" href="#teacher">体验教师端 ↗</a></nav></div></article>';
+function el(tag,text){const node=document.createElement(tag);node.textContent=text;return node}
+let day=new Date().toLocaleDateString('sv-SE');
+const today=day;
+let saved={};
+try{saved=JSON.parse(localStorage.getItem('vocal-preview-v1'))||{}}catch{}
+function record(){return saved[day]??=(day===today?{rating:'咬字发音 · 第二句收尾清晰。',tasks:[{title:'打节奏读词 · 第二句慢读两遍',note:''}]}:{rating:'',tasks:[]})}
+function persist(){try{localStorage.setItem('vocal-preview-v1',JSON.stringify(saved))}catch{}draw()}
+function editor(parent,label,button,save){const form=el('form',''),field=el('label',label),input=el('input','');input.required=true;input.maxLength=400;field.append(input);form.append(field,el('button',button));form.onsubmit=e=>{e.preventDefault();if(input.value.trim()){save(input.value.trim());persist()}};parent.append(form)}
+function draw(){const role=location.hash.slice(1);if(!['student','teacher'].includes(role)){main.innerHTML=home;return}
+const teacher=role==='teacher',r=record();main.innerHTML='<a href="#home">‹ 返回首页</a>';main.append(el('h1',teacher?'教师工作台':'个人主页'),el('p','示例学生 · 林音　｜　改动仅保存在当前浏览器'));
+const date=el('label','学习日期'),input=el('input','');input.type='date';input.value=day;input.onchange=()=>{if(input.value){day=input.value;draw()}};date.append(input);main.append(date);
+const cards=el('div','');cards.className='cards';main.append(cards);
+function section(title){const s=el('section','');s.append(el('h2',title));cards.append(s);return s}
+const review=section('评价体系');review.append(el('p',r.rating||'该日尚无评价'));if(teacher)editor(review,'课堂评价','保存评价',v=>r.rating=v);
+const plans=section('课后练习');r.tasks.forEach(t=>plans.append(el('p',t.title)));if(!r.tasks.length)plans.append(el('p','当日尚未布置练习'));if(teacher)editor(plans,'练习内容（含其他）','布置练习',v=>r.tasks.push({title:v,note:''}));
+const logs=section('练习打卡');r.tasks.forEach(t=>{logs.append(el('h3',t.title),el('p',t.note||'待打卡'));if(!teacher)editor(logs,'练习记录','保存打卡',v=>t.note=v)});logs.append(el('h3','其他'),el('p',r.extra||'暂无记录'));if(!teacher)editor(logs,'补充记录','保存',v=>r.extra=v)}
+addEventListener('hashchange',draw);draw();
+</script></html>
