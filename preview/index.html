@@ -7,4 +7,4 @@
 <template id="entry-teacher"><a href="#/">‹ 返回首页</a><section><h2>教师登录</h2><form method="post" action="/login"><input type="hidden" name="role" value="teacher"><label>授权码<input name="password" type="password" value="" required></label><button>登录</button></form><details><summary>首次设置或重置授权码</summary><form method="post" action="/recover"><input type="hidden" name="role" value="teacher"><label>教师恢复码（由部署者提供）<input name="key" type="password" value="" required></label><label>新授权码（至少 8 位）<input name="password" type="password" value="" required></label><button>设置并登录</button></form></details></section></template>
 <div id="notice" role="status" hidden></div>
 <style>#notice{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:max-content;max-width:90vw;background:#232037;color:white;border-radius:12px;padding:10px 16px;z-index:5}.preview-help{margin-top:22px;color:#535569;font-size:14px}</style>
-<script type="module" src="./client.js"></script></html>
+<script type="module" src="./client.js?build=login-resume-1"></script></html>

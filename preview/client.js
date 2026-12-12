@@ -9,10 +9,16 @@ function runtime() {
   runtimePromise ??= loadRuntime().catch(err => {runtimePromise=null;throw err});
   return runtimePromise;
 }
-function withTimeout(work, ms) {
-  let timer;
-  const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("连接超时")),ms)});
-  return Promise.race([work,timeout]).finally(()=>clearTimeout(timer));
+let persistent = true;
+let stage = "正在下载预览组件";
+let busy = false;
+let currentSession = "";
+try { currentSession = sessionStorage.getItem("class-session") || ""; } catch {}
+const locked = work => navigator.locks?.request
+  ? navigator.locks.request("vocal-classroom-preview", work) : work();
+function remember(value) {
+  currentSession=value;
+  try {sessionStorage.setItem("class-session", value)} catch {}
 }
 function loginHelp(role) {
   const login = main.querySelector('form[action="/login"]');
@@ -36,7 +42,7 @@ function loginHelp(role) {
       button.disabled=true;
       button.textContent="正在读取…";
       try{
-        const py=await withTimeout(runtime(),30000);
+        const py=await runtime();
         const code=document.createElement("code");
         code.textContent=py.FS.readFile("/class-data/teacher-recovery.txt",{encoding:"utf8"});
         button.replaceWith(code);
@@ -64,20 +70,31 @@ function syncFS(py, read) {
   return new Promise((resolve, reject) => py.FS.syncfs(read, err => err ? reject(err) : resolve()));
 }
 async function loadRuntime() {
+  if(typeof WebAssembly==="undefined") throw Error("当前浏览器不支持运行组件，请用系统浏览器打开。");
+  stage="正在下载预览组件";
   const [{loadPyodide}, app, adapter] = await Promise.all([
     import(runtimeURL + "pyodide.mjs"), source("../app.py"), source("./adapter.py")
   ]);
   const py = await loadPyodide({indexURL: runtimeURL});
+  stage="正在加载数据库组件";
   await py.loadPackage(["sqlite3", "ssl", "hashlib"]);
   py.FS.writeFile("/home/pyodide/app.py", app);
   py.FS.mkdir("/class-data");
-  py.FS.mount(py.FS.filesystems.IDBFS, {}, "/class-data");
+  stage="正在打开本机数据";
+  // Without cross-tab locking, keep this tab isolated instead of racing writes.
+  persistent=Boolean(navigator.locks?.request && globalThis.indexedDB);
+  try {
+    if(persistent) py.FS.mount(py.FS.filesystems.IDBFS, {}, "/class-data");
+  } catch {persistent=false}
   py.runPython("import os; os.environ['VOCAL_DATA']='/class-data'");
   py.runPython(adapter);
-  await navigator.locks.request("vocal-classroom-preview",async()=>{
-    await syncFS(py,true);
+  await locked(async()=>{
+    if(persistent){
+      try {await syncFS(py,true)}
+      catch {py.FS.unmount("/class-data");persistent=false}
+    }
     py.runPython("app.setup()");
-    await syncFS(py,false);
+    if(persistent) await syncFS(py,false);
     initialized=true;
   });
   return py;
@@ -87,24 +104,31 @@ function here() {
   return path.startsWith("/") ? path : "/";
 }
 async function visit(path, method="GET", fields="") {
+  if(busy && method==="POST")return;
   const id = ++revision;
-  if(method==="GET" && !sessionStorage.getItem("class-session") && showEntry(path)){
+  if(method==="GET" && !currentSession && showEntry(path)){
     notice.hidden=true;window.scrollTo(0,0);return;
   }
   notice.textContent = initialized ? "正在打开…" : "正在准备本机数据，首次使用需下载运行文件…";
   notice.hidden = false;
+  busy=true;
+  const started=Date.now();
+  const meter=setInterval(()=>{
+    if(id===revision && !initialized) notice.textContent=stage+"（"+Math.floor((Date.now()-started)/1000)+" 秒），完成后自动继续。";
+  },1000);
   try {
-    const py = await withTimeout(runtime(),30000);
-    await navigator.locks.request("vocal-classroom-preview", async () => {
-      await syncFS(py,true);
+    const py = await runtime();
+    if(id!==revision)return;
+    await locked(async () => {
+      if(persistent) await syncFS(py,true);
 
       const render = py.globals.get("render");
       let result;
-      try { result = JSON.parse(render(path, method, fields, sessionStorage.getItem("class-session") || "")); }
+      try { result = JSON.parse(render(path, method, fields, currentSession)); }
       finally { render.destroy(); }
-      await syncFS(py,false);
+      if(persistent) await syncFS(py,false);
       if (id !== revision) return;
-      sessionStorage.setItem("class-session",result.session);
+      remember(result.session);
       const doc = new DOMParser().parseFromString(result.html,"text/html");
       main.replaceChildren(...doc.querySelector("main").childNodes);
       for (const a of main.querySelectorAll('a[href^="/"]')) a.setAttribute("href","#"+a.getAttribute("href"));
@@ -112,12 +136,16 @@ async function visit(path, method="GET", fields="") {
         loginHelp(result.path.slice(1));
       }
       history.replaceState(null,"","#"+result.path);
-      notice.hidden=true;
+      notice.hidden=persistent;
+      if(!persistent) notice.textContent="临时预览：当前浏览器限制本机存储，关闭页面后记录会清空。";
       window.scrollTo(0,0);
     });
   } catch(error) {
     console.error(error);
-    if(id===revision) notice.textContent="本机数据尚未就绪。请稍后再次提交，填写内容仍在。";
+    if(id===revision) notice.textContent=(navigator.onLine===false?"网络已断开。":stage+"失败。")+"请使用系统浏览器或恢复网络后再提交。";
+  } finally {
+    clearInterval(meter);
+    busy=false;
   }
 }
 document.addEventListener("submit",event=>{
@@ -128,4 +156,4 @@ document.addEventListener("submit",event=>{
   else visit(form.getAttribute("action"),"POST",fields);
 });
 window.addEventListener("hashchange",()=>visit(here()));
-if(here()!=="/" || sessionStorage.getItem("class-session")) visit(here());
+if(here()!=="/" || currentSession) visit(here());
