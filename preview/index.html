@@ -1,42 +1,8 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>声乐学习手记 · 移动预览</title>
-<link rel="stylesheet" href="../style.css"><style>.resonance{background-image:url("../resonance.webp")}header span{font-size:13px}textarea{width:100%;padding:12px;font:inherit}nav a{margin-right:6px}</style>
-<header><a href="#home"><i class="mark" aria-hidden="true"></i>声乐课</a><span>示例预览 · 本机保存</span></header><main></main>
-<script>
-const main=document.querySelector('main');
-const home='<article class="cover"><div class="resonance" aria-hidden="true"></div><div class="cover-copy"><h1><span>声乐</span><span>学习手记</span></h1><p>课堂评价、课后练习与每日打卡</p><nav><a class="primary" href="#student">体验学生端 ↗</a><a class="secondary" href="#teacher">体验教师端 ↗</a></nav></div></article>';
-function el(tag,text){const node=document.createElement(tag);node.textContent=text;return node}
-let day=new Date().toLocaleDateString('sv-SE');
-const today=day;
-let saved={};
-try{saved=JSON.parse(localStorage.getItem('vocal-preview-v1'))||{}}catch{}
-function record(){return saved[day]??=(day===today?{tags:[{name:'咬字发音（辅音、元音）',status:'完成',note:'第二句收尾清晰。'}],tasks:[{title:'打节奏读词 · 第二句慢读两遍',note:''}]}:{rating:'',tasks:[]})}
-function persist(){try{localStorage.setItem('vocal-preview-v1',JSON.stringify(saved))}catch{}draw()}
-function editor(parent,label,button,save){const form=el('form',''),field=el('label',label),input=el('input','');input.required=true;input.maxLength=400;field.append(input);form.append(field,el('button',button));form.onsubmit=e=>{e.preventDefault();if(input.value.trim()){save(input.value.trim());persist()}};parent.append(form)}
-function draw(){const role=location.hash.slice(1);if(!['student','teacher'].includes(role)){main.innerHTML=home;return}
-const teacher=role==='teacher',r=record();main.innerHTML='<a href="#home">‹ 返回首页</a>';main.append(el('h1',teacher?'教师工作台':'个人主页'),el('p','示例学生 · 林音　｜　改动仅保存在当前浏览器'));
-const date=el('label','学习日期'),input=el('input','');input.type='date';input.value=day;input.onchange=()=>{if(input.value){day=input.value;draw()}};date.append(input);main.append(date);
-const cards=el('div','');cards.className='cards';main.append(cards);
-function section(title){const s=el('section','');s.append(el('h2',title));cards.append(s);return s}
-const review=section('评价体系');
-const presets=['气息支持','腔体打开','咬字发音（辅音、元音）','高音发声技术','换声点发声技术','作品风格处理','歌词内容理解表达','舞台表现及表达'];
-const states=['未完成','完成','执行不到位'];
-const catalog=saved.tagCatalog??=[];
-if(!r.tags) r.tags=r.rating?[{name:'课堂评价',status:'',note:r.rating}]:[];
-function picker(label,items,selected){const l=el('label',label),s=el('select','');for(const v of items){const o=el('option',v);o.value=v;o.selected=v===selected;s.append(o)}l.append(s);return [l,s]}
-function tagForm(tag){
- const box=el('details',''),form=el('form','');box.append(el('summary',tag?'编辑标记':'添加评价标签'),form);
- const [label,names]=picker('选择已有标签',['',...presets,...catalog.filter(v=>!presets.includes(v))],'');
- const custom=el('input',''),customLabel=el('label','或新建标签');custom.maxLength=60;customLabel.append(custom);
- if(!tag)form.append(label,customLabel);
- const [grade,status]=picker('档位',states,tag?.status||states[0]),note=el('input',''),noteLabel=el('label','备注（选填）');note.value=tag?.note||'';noteLabel.append(note);
- form.append(grade,noteLabel,el('button','保存标记'));
- form.onsubmit=e=>{e.preventDefault();const name=tag?.name||custom.value.trim()||names.value;if(!name){custom.setCustomValidity('请选择或填写标签');custom.reportValidity();custom.setCustomValidity('');return}const entry=r.tags.find(t=>t.name===name);const data={name,status:status.value,note:note.value.trim()};if(entry)Object.assign(entry,data);else r.tags.push(data);if(!catalog.includes(name)&&!presets.includes(name))catalog.push(name);persist()};
- if(tag){const remove=el('button','移除此节标签');remove.onclick=()=>{r.tags=r.tags.filter(t=>t!==tag);persist()};box.append(remove)}return box}
-if(!r.tags.length)review.append(el('p','本节课尚未标记评价标签。'));
-for(const t of r.tags){const item=el('div',''),badge=el('span',t.status||'历史记录 · 未分档');item.className='rating';badge.className='grade g'+(states.includes(t.status)?states.indexOf(t.status):3);item.append(el('b',t.name+' '),badge);if(t.note)item.append(el('p',t.note));if(teacher)item.append(tagForm(t));review.append(item)}
-if(teacher)review.append(tagForm(null));
-const plans=section('课后练习');r.tasks.forEach(t=>plans.append(el('p',t.title)));if(!r.tasks.length)plans.append(el('p','当日尚未布置练习'));if(teacher)editor(plans,'练习内容（含其他）','布置练习',v=>r.tasks.push({title:v,note:''}));
-const logs=section('练习打卡');r.tasks.forEach(t=>{logs.append(el('h3',t.title),el('p',t.note||'待打卡'));if(!teacher)editor(logs,'练习记录','保存打卡',v=>t.note=v)});logs.append(el('h3','其他'),el('p',r.extra||'暂无记录'));if(!teacher)editor(logs,'补充记录','保存',v=>r.extra=v)}
-addEventListener('hashchange',draw);draw();
-</script></html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>声乐课 · 学习手记</title><link rel="stylesheet" href="../style.css">
+<header><a href="#/"><i class="mark" aria-hidden="true"></i>声乐课</a><span>学习手记</span></header>
+<main><article class="cover"><div class="resonance" aria-hidden="true"></div><div class="cover-copy"><h1><span>声乐</span><span>学习手记</span></h1><p>课堂评价、课后练习与每日打卡</p><nav aria-label="选择身份"><a class="primary" href="#/student">进入学生端 <b aria-hidden="true">↗</b></a><a class="secondary" href="#/teacher">进入教师端 <b aria-hidden="true">↗</b></a></nav></div></article></main>
+<div id="notice" role="status" hidden></div>
+<style>#notice{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:max-content;max-width:90vw;background:#232037;color:white;border-radius:12px;padding:10px 16px;z-index:5}.preview-help{margin-top:22px;color:#535569;font-size:14px}</style>
+<script type="module" src="./client.js"></script></html>

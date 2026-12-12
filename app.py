@@ -119,7 +119,7 @@ class Page(BaseHTTPRequestHandler):
                 origin=self.headers.get("Origin")
                 check(not origin or urlsplit(origin).netloc==self.headers.get("Host"),"来源无效")
                 size=int(self.headers.get("Content-Length",0))
-                check(0<size<=64000,"表单过长或为空")
+                check(0<=size<=64000 and (size or path.path=="/logout"),"表单过长或为空")
                 p=dict(parse_qsl(self.rfile.read(size).decode(),keep_blank_values=True))
                 self.change(d,row,path.path[1:],p,token)
             else:
