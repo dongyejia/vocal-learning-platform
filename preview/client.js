@@ -15,6 +15,12 @@ function withTimeout(work, ms) {
   return Promise.race([work,timeout]).finally(()=>clearTimeout(timer));
 }
 function loginHelp(role) {
+  const login = main.querySelector('form[action="/login"]');
+  if (login) {
+    if (role === "student") login.elements.num.value = "001";
+    login.elements.password.value = "1234";
+    login.querySelector("button").textContent = "登录体验";
+  }
   const box=document.createElement("details");
   box.className="preview-help";
   const summary=document.createElement("summary");

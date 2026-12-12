@@ -1,6 +1,6 @@
 """Adapt the classroom HTTP handler to an isolated, browser-local preview."""
 import io
-from pathlib import Path
+from urllib.parse import parse_qs
 
 import app
 
@@ -25,6 +25,28 @@ class PreviewRequest(app.Page):
 
 
 def render(path, method, fields, session):
+    # Public demo shortcuts are confined to the browser-local preview adapter.
+    if method == "POST" and path == "/login":
+        values = parse_qs(fields)
+        teacher = values.get("role") == ["teacher"]
+        demo = values.get("password") == ["1234"] and (teacher or values.get("num") == ["001"])
+        if demo:
+            with app.sqlite3.connect(app.DB) as db:
+                uid = 0
+                if not teacher:
+                    db.execute("create table if not exists preview_student(uid integer primary key)")
+                    row = db.execute("select uid from preview_student").fetchone()
+                    if row:
+                        uid = row[0]
+                    else:
+                        number = "001"
+                        if db.execute("select 1 from users where num=?", (number,)).fetchone():
+                            number = "DEMO-" + app.secrets.token_hex(6)
+                        uid = db.execute("insert into users(num,name) values(?,?)", (number,"体验学生")).lastrowid
+                        db.execute("insert into preview_student values(?)", (uid,))
+                session = app.secrets.token_urlsafe(32)
+                db.execute("insert into sessions values(?,?,unixepoch()+43200)", (session, uid))
+            path, method, fields = "/", "GET", ""
     for _ in range(4):
         request = PreviewRequest(path, fields, session)
         request.handle_page(method == "POST")
