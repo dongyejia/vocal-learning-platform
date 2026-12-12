@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("VOCAL_DATA", ROOT / "data"))
 DATA.mkdir(exist_ok=True)
 DB = DATA / "class.sqlite"
-DIMS = "气息支持 腔体打开 咬字发音（辅音、元音） 高音发声技术 换声点发声技术 作品风格处理 歌词内容理解表达 舞台表现及表达 其他".split()
+DIMS = "气息支持 腔体打开 咬字发音（辅音、元音） 高音发声技术 换声点发声技术 作品风格处理 歌词内容理解表达 舞台表现及表达".split()
+STATES = ("未完成", "完成", "执行不到位")
 TYPES = "练声 无声练习 读谱视唱 歌词朗诵 打节奏读词 台词正音训练（朗诵） 其他".split()
 def digest(value, salt=None):
     salt = salt or secrets.token_hex(16)
@@ -43,6 +44,9 @@ def setup():
         CREATE TABLE IF NOT EXISTS grants(owner INTEGER,viewer INTEGER,state TEXT,PRIMARY KEY(owner,viewer));
         CREATE TABLE IF NOT EXISTS docs(id INTEGER PRIMARY KEY,title TEXT,body TEXT,url TEXT);
         """)
+        d.execute("create table if not exists rating_tags(name text primary key)")
+        if "status" not in {r[1] for r in d.execute("pragma table_info(ratings)")}:
+            d.execute("alter table ratings add column status text")
         if not d.execute("select 1 from users where id=0").fetchone():
             code = secrets.token_urlsafe(24)
             d.execute("insert into users values(0,NULL,'教师',NULL,?)",(digest(code),))
@@ -174,9 +178,17 @@ class Page(BaseHTTPRequestHandler):
             if act=="task":
                 check(uid==0 and p["kind"] in TYPES and p["title"].strip(),"请填写练习内容")
                 d.execute("insert into tasks(uid,day,kind,title) values(?,?,?,?)",(target,day,p["kind"],p["title"]))
-            elif act=="rating":
-                check(uid==0 and p["kind"] in DIMS,"仅教师可评价")
-                d.execute("insert or replace into ratings values(?,?,?,?)",(target,day,p["kind"],p["note"]))
+            elif act in ("rating", "remove-rating"):
+                check(uid==0,"仅教师可标记评价")
+                kind=p.get("custom","").strip() or p.get("kind","").strip()
+                check(0<len(kind)<=60,"请选择标签或输入 1–60 字的自定义标签")
+                if act=="remove-rating":
+                    d.execute("delete from ratings where uid=? and day=? and kind=?",(target,day,kind))
+                else:
+                    check(p.get("status") in STATES,"请选择评价档位")
+                    d.execute("insert or ignore into rating_tags values(?)",(kind,))
+                    d.execute("insert or replace into ratings(uid,day,kind,status,note) values(?,?,?,?,?)",
+                              (target,day,kind,p["status"],p.get("note","").strip()))
             elif act in ("log","extra"):
                 check(uid==target,"仅本人可打卡")
                 url=safeurl(p.get("url",""))
@@ -205,7 +217,7 @@ class Page(BaseHTTPRequestHandler):
         elif mode in ("教师反馈草稿","个人周报"):
             check(mode!="教师反馈草稿" or uid==0,"仅教师可生成评语")
             start=(dt.date.fromisoformat(day)-dt.timedelta(days=6)).isoformat() if mode=="个人周报" else day
-            ratings=d.execute("select day,kind,note from ratings where uid=? and day between ? and ?",(target,start,day))
+            ratings=d.execute("select day,kind,status,note from ratings where uid=? and day between ? and ?",(target,start,day))
             tasks=d.execute("select day,kind,title,logs.note from tasks left join logs on tasks.id=logs.task where uid=? and day between ? and ?",(target,start,day))
             context=json.dumps([list(x) for x in [*ratings,*tasks]],ensure_ascii=False)[:12000]
         else: check(mode=="通用对话","未知模式")
@@ -260,11 +272,21 @@ class Page(BaseHTTPRequestHandler):
             days=d.execute("select day from tasks where uid=? union select day from ratings where uid=? union select day from extra where uid=? order by day desc",(target,)*3)
             body+='<nav class="history">'+''.join(f'<a href="/?uid={target}&day={x[0]}">{x[0]}</a>' for x in days)+'</nav>'
             tasks=d.execute("select tasks.*,logs.note,logs.url from tasks left join logs on tasks.id=logs.task where uid=? and day=? order by tasks.id",(target,day)).fetchall()
-            ratings=dict(d.execute("select kind,note from ratings where uid=? and day=?",(target,day)))
+            ratings=d.execute("select kind,status,note from ratings where uid=? and day=? order by rowid",(target,day)).fetchall()
             body+='<div class="cards">'
-            review=''.join(f'<p><b>{e(k)}</b><br>{e(v)}</p>' for k,v in ratings.items()) or '<p>该日尚无评价。</p>'
-            review+=details("评价维度",'<p>'+'、'.join(DIMS)+'</p>')
-            if teacher: review+=form("rating",select("维度","kind",DIMS)+field("课堂观察或评分","note"),"保存评价",hidden)
+            review=""
+            for kind,status,note in ratings:
+                badge=STATES.index(status) if status in STATES else 3
+                review+=f'<div class="rating"><b>{e(kind)}</b> <span class="grade g{badge}">{e(status or "历史记录 · 未分档")}</span>'
+                if note: review+=f'<p>{e(note)}</p>'
+                if teacher:
+                    choices=[status]+[v for v in STATES if v!=status] if status in STATES else list(STATES)
+                    review+=details("编辑标记",form("rating",select("档位","status",choices)+field("备注（选填）","note",val=note or "",required=False),"保存修改",{**hidden,"kind":kind})+form("remove-rating","","移除此节标签",{**hidden,"kind":kind}))
+                review+='</div>'
+            if not ratings: review='<p>本节课尚未标记评价标签。</p>'
+            if teacher:
+                custom=[r[0] for r in d.execute("select name from rating_tags order by name") if r[0] not in DIMS]
+                review+=details("添加评价标签",form("rating",select("选择已有标签","kind",["",*DIMS,*custom])+field("或新建标签","custom",required=False)+select("档位","status",STATES)+field("备注（选填）","note",required=False),"保存标记",hidden))
             body+=card("评价体系",review)
             work=''.join(f'<p><small>{e(t["kind"])}</small><br>{e(t["title"])}</p>' for t in tasks) or '<p>教师尚未布置当日练习。</p>'
             if teacher: work+=form("task",select("练习类型","kind",TYPES)+field("具体要求","title"),"布置练习",hidden)
