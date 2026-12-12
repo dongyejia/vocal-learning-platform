@@ -78,3 +78,40 @@ document.addEventListener("change",async event=>{
   }catch{info.textContent="照片未能读取，请选择 JPG 或 PNG 图片。"}
   finally{URL.revokeObjectURL(url)}
 });
+document.addEventListener("click",event=>{
+  const trigger=event.target.closest("[data-assign]");
+  if(!trigger)return;
+  const sheet=document.createElement("dialog");sheet.className="tag-sheet";
+  sheet.innerHTML='<div class="sheet-head"><h2>布置课后练习</h2><button class="quiet" type="button" data-cancel>取消</button></div><form class="assign-form" method="post" action="/assign-practice"><div class="sheet-body"><div class="assign-tools"><button type="button" data-last>沿用上次练习</button><button type="button" data-new>＋ 自定义</button></div><div data-list></div><label hidden data-custom>练习名称<input maxlength="60"><button type="button">加入本次</button></label></div><div class="sheet-save"><button disabled>布置所选练习</button></div></form>';
+  document.body.append(sheet);
+  const find=s=>sheet.querySelector(s), form=find("form"), list=find("[data-list]"),save=find(".sheet-save button");
+  const entries=[];
+  const refresh=()=>{const n=entries.filter(x=>x.check.checked).length;save.disabled=!n;save.textContent=n?'布置 '+n+' 项练习':'请选择练习'};
+  function add(kind,title="",selected=false){
+    const i=entries.length,wrap=document.createElement("div");wrap.className="assignment";
+    const label=document.createElement("label"),check=document.createElement("input");
+    check.type="checkbox";check.name="pick_"+i;check.checked=selected;label.append(check,kind);
+    const type=document.createElement("input");type.type="hidden";type.name="kind_"+i;type.value=kind;
+    const note=document.createElement("input");note.name="title_"+i;note.value=title;note.maxLength=1000;note.placeholder="补充要求（选填）";note.setAttribute("aria-label",kind+"的练习要求");
+    note.hidden=!selected;check.onchange=()=>{note.hidden=!check.checked;refresh()};
+    wrap.append(label,type,note);list.append(wrap);entries.push({kind,check,note});refresh();
+  }
+  for(const [name,value] of Object.entries({uid:trigger.dataset.uid,day:trigger.dataset.day})){
+    const input=document.createElement("input");input.type="hidden";input.name=name;input.value=value;form.append(input)
+  }
+  JSON.parse(trigger.dataset.kinds).forEach(k=>add(k));
+  const last=JSON.parse(trigger.dataset.last);find("[data-last]").hidden=!last.length;
+  find("[data-last]").onclick=()=>{for(const [k,t] of last){
+    const value=t===k?"":t;
+    if(entries.some(x=>x.kind===k&&x.check.checked&&x.note.value===value))continue;
+    const row=entries.find(x=>x.kind===k&&!x.check.checked&&!x.note.value);
+    if(row){row.check.checked=true;row.note.hidden=false;row.note.value=value}else add(k,value,true);
+  }refresh()};
+  const custom=find("[data-custom]"),input=custom.querySelector("input");
+  find("[data-new]").onclick=()=>{custom.hidden=false;input.focus()};
+  function create(){if(!input.value.trim())return;add(input.value.trim(),"",true);input.value="";custom.hidden=true;entries.at(-1).note.focus()}
+  custom.querySelector("button").onclick=create;input.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();create()}};
+  find("[data-cancel]").onclick=()=>sheet.close();sheet.onclose=()=>{sheet.remove();trigger.focus()};
+  form.onsubmit=()=>{if(location.pathname.includes("/preview/"))queueMicrotask(()=>sheet.close())};
+  sheet.showModal();
+});

@@ -33,6 +33,15 @@ class ClassroomTest(unittest.TestCase):
                 teacher("/recover", role="teacher", key=(app.DATA/"teacher-recovery.txt").read_text(), password=pw)
                 day = dict(uid=1, day="2026-12-12")
                 teacher("/task", **day, kind="其他", title="朗诵第二句")
+                picks=dict(pick_0="on",kind_0="练声",title_0="",pick_1="on",kind_1="读谱视唱",title_1="第八小节")
+                teacher("/assign-practice", **day, **picks)
+                teacher("/assign-practice", **day, **picks)
+                self.assertIn("已打卡 0 / 3",student("/?day=2026-12-12"))
+                with self.assertRaises(urllib.error.HTTPError):
+                    student("/assign-practice", **day, **picks)
+                student("/complete-task", **day, task=2)
+                self.assertIn("已打卡 1 / 3",teacher("/?uid=1&day=2026-12-12&panel=practice"))
+                self.assertIn("第八小节",teacher("/?uid=1&day=2026-12-13&panel=practice"))
                 import json
                 batch=json.dumps([{"name":"连音","status":"完成","note":"两个音连接清楚"},{"name":"节奏","status":"未完成"}])
                 teacher("/mark-lesson", **day, changes=batch)

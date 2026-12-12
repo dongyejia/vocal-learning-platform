@@ -228,6 +228,22 @@ class Page(BaseHTTPRequestHandler):
                     check(status in STATES and isinstance(note,str),"请选择有效档位")
                     d.execute("insert or ignore into rating_tags values(?)",(kind,))
                     d.execute("insert or replace into ratings(uid,day,kind,status,note) values(?,?,?,?,?)",(target,day,kind,status,note))
+            elif act=="assign-practice":
+                check(uid==0,"仅教师可布置练习")
+                selected=[key[5:] for key in p if key.startswith("pick_")]
+                check(0<len(selected)<=150,"请至少选一项练习，单次最多 150 项")
+                for index in selected:
+                    kind=p.get("kind_"+index,"").strip()
+                    title=p.get("title_"+index,"").strip() or kind
+                    check(0<len(kind)<=60 and len(title)<=1000,"请核对练习名称和要求")
+                    d.execute("""insert into tasks(uid,day,kind,title)
+                        select ?,?,?,? where not exists
+                        (select 1 from tasks where uid=? and day=? and kind=? and title=?)""",
+                        (target,day,kind,title)*2)
+            elif act=="complete-task":
+                check(uid==target,"仅本人可打卡")
+                check(d.execute("select 1 from tasks where id=? and uid=? and day=?",(p["task"],uid,day)).fetchone(),"练习与日期不匹配")
+                d.execute("insert or ignore into logs(task,note,url) values(?,'','')",(p["task"],))
             elif act in ("rating", "remove-rating"):
                 check(uid==0,"仅教师可标记评价")
                 kind=p.get("custom","").strip() or p.get("kind","").strip()
@@ -252,7 +268,7 @@ class Page(BaseHTTPRequestHandler):
                 return self.ai(d,uid,target,day,p)
             else: raise ValueError("未知操作")
             d.commit()
-            panel = {"mark-lesson":"review","task":"practice","rating":"review","remove-rating":"review","log":"checkin","extra":"checkin"}.get(act,"practice")
+            panel = {"mark-lesson":"review","task":"practice","rating":"review","remove-rating":"review","log":"practice","extra":"practice"}.get(act,"practice")
             return self.go("/?"+urlencode({"uid":target,"day":day,"panel":panel}))
         d.commit()
         self.go("/")
@@ -269,7 +285,7 @@ class Page(BaseHTTPRequestHandler):
             check(mode!="教师反馈草稿" or uid==0,"仅教师可生成评语")
             start=(dt.date.fromisoformat(day)-dt.timedelta(days=6)).isoformat() if mode=="个人周报" else day
             ratings=d.execute("select day,kind,status,note from ratings where uid=? and day between ? and ?",(target,start,day))
-            tasks=d.execute("select day,kind,title,logs.note from tasks left join logs on tasks.id=logs.task where uid=? and day between ? and ?",(target,start,day))
+            tasks=d.execute("select day,kind,title,logs.task is not null as completed,logs.note from tasks left join logs on tasks.id=logs.task where uid=? and day between ? and ?",(target,start,day))
             context=json.dumps([list(x) for x in [*ratings,*tasks]],ensure_ascii=False)[:12000]
         else: check(mode=="通用对话","未知模式")
         data={"model":os.getenv("DEEPSEEK_MODEL","deepseek-flash"),"messages":[{"role":"system","content":"你是声乐课程助教。课程问答仅依据所给资料，引用来源标题与网址；没有依据时说明。反馈与周报仅引用已有观察，避免虚构听评。"},{"role":"user","content":json.dumps([mode,context,p["question"]],ensure_ascii=False)}],"max_tokens":1000}
@@ -344,13 +360,13 @@ class Page(BaseHTTPRequestHandler):
             check(person is not None,"找不到该学生")
             picture=d.execute("select image from avatars where uid=?",(target,)).fetchone()
             body+=f'<h1>{avatar(person["name"],picture[0] if picture else None)} {e(person["name"])}的个人主页</h1><p>学号　{e(person["num"])}</p>'
-            panels={"review":"评价体系","practice":"课后练习","checkin":"练习打卡"}
+            panels={"review":"评价体系","practice":"课后练习"}
             panel=q.get("panel","review" if teacher else "practice")
             if panel not in panels: panel="practice"
             hidden={"uid":target,"day":day}
             days=d.execute("select day from tasks where uid=? union select day from ratings where uid=? union select day from extra where uid=?",(target,)*3)
             body+=lesson_calendar(target,day,panel,q.get("month"),{x[0] for x in days})
-            tasks=d.execute("select tasks.*,logs.note,logs.url from tasks left join logs on tasks.id=logs.task where uid=? and day=? order by tasks.id",(target,day)).fetchall()
+            tasks=d.execute("select tasks.*,logs.task as submitted,logs.note,logs.url from tasks left join logs on tasks.id=logs.task where uid=? and day=? order by tasks.id",(target,day)).fetchall()
             ratings=d.execute("select kind,status,note from ratings where uid=? and day=? order by rowid",(target,day)).fetchall()
             navigation=""
             for key,title in panels.items():
@@ -372,18 +388,37 @@ class Page(BaseHTTPRequestHandler):
                 existing={r["kind"]:[r["status"],r["note"]] for r in ratings}
                 review+=f'<button type="button" data-picker data-tags="{e(json.dumps(tags,ensure_ascii=False))}" data-values="{e(json.dumps(existing,ensure_ascii=False))}" data-uid="{target}" data-day="{day}">标记本节课</button>'
             if panel=="review": body+=card("评价体系",review)
-            work=''.join(f'<p><small>{e(t["kind"])}</small><br>{e(t["title"])}</p>' for t in tasks) or '<p>教师尚未布置当日练习。</p>'
-            if teacher: work+=form("task",select("练习类型","kind",TYPES)+field("具体要求","title"),"布置练习",hidden)
-            if panel=="practice": body+=card("课后练习",work)
-            def entry(title,note,url,task=None):
-                item=f'<h3>{e(title)}</h3><p>{e(note or ("已提交附件" if url else "暂无打卡"))}{media(url)}</p>'
-                if uid==target:
-                    fields=field("练习记录","note",val=note or "",required=False)+field("飞书分享链接（选填）","url","url",url or "",False)
-                    item+=details("更新打卡" if note or url else "填写打卡",form("log" if task else "extra",fields,"保存打卡",{**hidden,"task":task or ""}))
-                return item
-            logs=''.join(entry(t["title"],t["note"],t["url"],t["id"]) for t in tasks)
-            extra=d.execute("select note,url from extra where uid=? and day=?",(target,day)).fetchone()
-            if panel=="checkin": body+=card("练习打卡",logs+entry("其他",*(extra or ("",""))))
+            if panel=="practice":
+                done=[t for t in tasks if t["submitted"] is not None]
+                pending=[t for t in tasks if t["submitted"] is None]
+                work=f'<p class="progress">已打卡 {len(done)} / {len(tasks)}</p>' if tasks else '<p>当天还没有布置练习。</p>'
+                if teacher:
+                    previous=d.execute("""select kind,title from tasks where uid=? and day=(
+                        select max(day) from tasks where uid=? and day<?) order by id""",(target,target,day)).fetchall()
+                    last=[[r["kind"],r["title"]] for r in previous]
+                    kinds=list(dict.fromkeys([*TYPES,*[r[0] for r in d.execute("select distinct kind from tasks order by kind")]]))
+                    work+=f'<button type="button" data-assign data-uid="{target}" data-day="{day}" data-kinds="{e(json.dumps(kinds))}" data-last="{e(json.dumps(last,ensure_ascii=False))}">批量布置练习</button>'
+                def task_row(t):
+                    complete=t["submitted"] is not None
+                    result=f'<article class="task-row"><small>{e(t["kind"])}</small><h3>{e(t["title"])}</h3>'
+                    if t["note"] or t["url"]: result+=f'<p>{e(t["note"] or "")}{media(t["url"])}</p>'
+                    if uid==target:
+                        values={**hidden,"task":t["id"]}
+                        if not complete: result+=form("complete-task","","完成并打卡",values)
+                        fields=field("练习记录","note",val=t["note"] or "",required=False)+field("飞书链接（选填）","url","url",t["url"] or "",False)
+                        result+=details("编辑打卡记录" if complete else "附记录或作品打卡",form("log",fields,"保存打卡",values))
+                    return result+"</article>"
+                if pending: work+=f'<h3>待练习 · {len(pending)}</h3>'+"".join(task_row(t) for t in pending)
+                if done: work+=details(f'已打卡 · {len(done)}',"".join(task_row(t) for t in done))
+                extra=d.execute("select note,url from extra where uid=? and day=?",(target,day)).fetchone()
+                if extra or uid==target:
+                    note,url=extra or ("","")
+                    content=f'<p>{e(note)}{media(url)}</p>' if extra else ""
+                    if uid==target:
+                        fields=field("加练记录","note",val=note,required=False)+field("飞书链接（选填）","url","url",url,False)
+                        content+=form("extra",fields,"保存自主加练",hidden)
+                    work+=details("其他 · 自主加练",content)
+                body+=card("课后练习",work)
             body+='</div>'
             if uid==target or teacher:
                 modes=["课程问答","通用对话","个人周报"]+(["教师反馈草稿"] if teacher else [])
