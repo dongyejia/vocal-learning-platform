@@ -82,7 +82,7 @@ def safeurl(s):
 
 class Page(BaseHTTPRequestHandler):
     def html(self,body,status=200):
-        data=('''<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>声乐课 · 学习手记</title><link rel=stylesheet href="/style.css"><header><a href="/"><i class="mark" aria-hidden="true"></i>声乐课</a><span>学习手记</span></header><main>'''+body+'</main></html>').encode()
+        data=('''<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>声乐课 · 学习手记</title><link rel=stylesheet href="/style.css"><script defer src="/lesson-ui.js"></script><header><a href="/"><i class="mark" aria-hidden="true"></i>声乐课</a><span>学习手记</span></header><main>'''+body+'</main></html>').encode()
         self.send_response(status)
         self.send_header("Content-Type","text/html; charset=utf-8")
         self.send_header("Cache-Control","no-store")
@@ -102,7 +102,7 @@ class Page(BaseHTTPRequestHandler):
 
     def handle_page(self,post):
         path=urlsplit(self.path)
-        assets = {"/style.css":"text/css; charset=utf-8", "/resonance.webp":"image/webp"}
+        assets = {"/lesson-ui.js":"application/javascript","/style.css":"text/css; charset=utf-8", "/resonance.webp":"image/webp"}
         if path.path in assets:
             self.send_response(200)
             self.send_header("Content-Type",assets[path.path])
@@ -178,6 +178,22 @@ class Page(BaseHTTPRequestHandler):
             if act=="task":
                 check(uid==0 and p["kind"] in TYPES and p["title"].strip(),"请填写练习内容")
                 d.execute("insert into tasks(uid,day,kind,title) values(?,?,?,?)",(target,day,p["kind"],p["title"]))
+            elif act=="mark-lesson":
+                check(uid==0,"仅教师可标记评价")
+                changes=json.loads(p["changes"])
+                check(isinstance(changes,list) and len(changes)<=500,"标记数据无效")
+                for item in changes:
+                    check(isinstance(item,dict),"标记数据无效")
+                    kind=item.get("name")
+                    check(isinstance(kind,str) and 0<len(kind.strip())<=60,"标签名称须为 1–60 字")
+                    kind=kind.strip()
+                    if item.get("remove") is True:
+                        d.execute("delete from ratings where uid=? and day=? and kind=?",(target,day,kind))
+                        continue
+                    status,note=item.get("status"),item.get("note","")
+                    check(status in STATES and isinstance(note,str),"请选择有效档位")
+                    d.execute("insert or ignore into rating_tags values(?)",(kind,))
+                    d.execute("insert or replace into ratings(uid,day,kind,status,note) values(?,?,?,?,?)",(target,day,kind,status,note))
             elif act in ("rating", "remove-rating"):
                 check(uid==0,"仅教师可标记评价")
                 kind=p.get("custom","").strip() or p.get("kind","").strip()
@@ -202,7 +218,7 @@ class Page(BaseHTTPRequestHandler):
                 return self.ai(d,uid,target,day,p)
             else: raise ValueError("未知操作")
             d.commit()
-            panel = {"task":"practice","rating":"review","remove-rating":"review","log":"checkin","extra":"checkin"}.get(act,"practice")
+            panel = {"mark-lesson":"review","task":"practice","rating":"review","remove-rating":"review","log":"checkin","extra":"checkin"}.get(act,"practice")
             return self.go("/?"+urlencode({"uid":target,"day":day,"panel":panel}))
         d.commit()
         self.go("/")
@@ -249,10 +265,25 @@ class Page(BaseHTTPRequestHandler):
             label="授权码" if teacher else "密码"
             role={"role":"teacher" if teacher else "student"}
             body=form("login",ident+field(label,"password","password"),"登录",role)
-            if not teacher:
-                body+=details("首次使用 · 注册学号",form("register",ident+field("姓名","name")+field("自设密码（至少 8 位）","password","password"),"注册"))
-            body+=details("首次设置或重置授权码" if teacher else "找回密码",form("recover",ident+field("教师恢复码（由部署者提供）" if teacher else "注册时保存的找回码","key","password")+field("新"+label+"（至少 8 位）","password","password"),"设置并登录",role))
-            return self.html('<a href="/">‹ 返回首页</a>'+card("教师登录" if teacher else "学生登录",body))
+            if teacher:
+                body+=details("首次设置或重置授权码",form("recover",field("教师恢复码","key","password")+field("新授权码（至少 8 位）","password","password"),"设置并登录",role))
+                title="教师登录"
+            else:
+                mode=q.get("mode","login")
+                title={"register":"学生注册","recover":"找回密码"}.get(mode,"学生登录")
+                if mode=="recover":
+                    body=form("recover",ident+field("注册时保存的找回码","key","password")+field("新密码（至少 8 位）","password","password"),"重置并登录",role)+'<a class="auth-help" href="/student">返回登录</a>'
+                else:
+                    tabs='<nav class="auth-tabs" aria-label="学生账号">'
+                    for key,text,url in [("login","登录","/student"),("register","注册","/student?mode=register")]:
+                        current=' aria-current="page"' if mode==key else ""
+                        tabs+=f'<a href="{url}"{current}>{text}</a>'
+                    if mode=="register":
+                        body=form("register",ident+field("姓名","name")+field("自设密码（至少 8 位）","password","password"),"注册")
+                    else:
+                        body=body.replace('<button>登录', '<a class="auth-help" href="/student?mode=recover">忘记密码？</a><button>登录')
+                    body=tabs+"</nav>"+body
+            return self.html('<a href="/">‹ 返回首页</a>'+card(title,body))
         uid=user["id"]
         teacher=uid==0
         people=d.execute("select id,num,name from users where id>0 order by name").fetchall() if teacher else []
@@ -284,18 +315,18 @@ class Page(BaseHTTPRequestHandler):
                 navigation+=f'<a href="{e(href)}"{current}>{title}</a>'
             body+=f'<nav class="lesson-nav" aria-label="本日学习模块">{navigation}</nav><div class="cards">' 
             review=""
-            for kind,status,note in ratings:
-                badge=STATES.index(status) if status in STATES else 3
-                review+=f'<div class="rating"><b>{e(kind)}</b> <span class="grade g{badge}">{e(status or "历史记录 · 未分档")}</span>'
-                if note: review+=f'<p>{e(note)}</p>'
-                if teacher:
-                    choices=[status]+[v for v in STATES if v!=status] if status in STATES else list(STATES)
-                    review+=details("编辑标记",form("rating",select("档位","status",choices)+field("备注（选填）","note",val=note or "",required=False),"保存修改",{**hidden,"kind":kind})+form("remove-rating","","移除此节标签",{**hidden,"kind":kind}))
-                review+='</div>'
+            for status in (*STATES,None):
+                items=[r for r in ratings if r["status"]==status]
+                if items:
+                    badge=STATES.index(status) if status else 3
+                    title=f'<span class="grade g{badge}">{e(status or "历史未分档")}</span>　{len(items)} 项'
+                    review+=details(title,"".join(f'<p><b>{e(r["kind"])}</b>'+ (f'<br>{e(r["note"])}' if r["note"] else "")+'</p>' for r in items))
             if not ratings: review='<p>本节课尚未标记评价标签。</p>'
             if teacher:
                 custom=[r[0] for r in d.execute("select name from rating_tags order by name") if r[0] not in DIMS]
-                review+=details("添加评价标签",form("rating",select("选择已有标签","kind",["",*DIMS,*custom])+field("或新建标签","custom",required=False)+select("档位","status",STATES)+field("备注（选填）","note",required=False),"保存标记",hidden))
+                tags=list(dict.fromkeys([*DIMS,*custom,*[r["kind"] for r in ratings]]))
+                existing={r["kind"]:[r["status"],r["note"]] for r in ratings}
+                review+=f'<button type="button" data-picker data-tags="{e(json.dumps(tags,ensure_ascii=False))}" data-values="{e(json.dumps(existing,ensure_ascii=False))}" data-uid="{target}" data-day="{day}">标记本节课</button>'
             if panel=="review": body+=card("评价体系",review)
             work=''.join(f'<p><small>{e(t["kind"])}</small><br>{e(t["title"])}</p>' for t in tasks) or '<p>教师尚未布置当日练习。</p>'
             if teacher: work+=form("task",select("练习类型","kind",TYPES)+field("具体要求","title"),"布置练习",hidden)

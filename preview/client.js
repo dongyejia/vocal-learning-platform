@@ -54,10 +54,10 @@ function loginHelp(role) {
 }
 function showEntry(path) {
   if(path==="/"){main.innerHTML=cover;return true}
-  const role=path.slice(1);
-  if(!["student","teacher"].includes(role))return false;
+  const role=({"/student?mode=register":"register","/student?mode=recover":"recover"})[path] || path.slice(1);
+  if(!["student","teacher","register","recover"].includes(role))return false;
   main.replaceChildren(document.querySelector("#entry-"+role).content.cloneNode(true));
-  loginHelp(role);
+  if(role==="student" || role==="teacher")loginHelp(role);
   runtime().catch(()=>{}); // Prepare storage while the visitor fills the form.
   return true;
 }
