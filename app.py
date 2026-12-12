@@ -201,9 +201,18 @@ class Page(BaseHTTPRequestHandler):
             if p["decision"]=="yes":
                 d.execute("update grants set state='allowed' where owner=? and viewer=?",(uid,p["viewer"]))
             else: d.execute("delete from grants where owner=? and viewer=?",(uid,p["viewer"]))
-        elif act=="doc":
+        elif act in ("doc","ai"):
+            target=int(p.get("uid",uid))
+            day=dt.date.fromisoformat(p.get("day",dt.date.today().isoformat())).isoformat()
+            check(uid==0 or uid==target,"无权使用该学生的学习记录")
+            if target:
+                check(d.execute("select 1 from users where id=?",(target,)).fetchone(),"学生不存在")
+            if act=="ai":
+                return self.ai(d,uid,target,day,p)
             check(uid==0,"仅教师可维护资料")
             d.execute("insert into docs(title,body,url) values(?,?,?)",(p["title"],p["body"],safeurl(p["url"])))
+            d.commit()
+            return self.go("/assistant?"+urlencode({"uid":target,"day":day}))
         else:
             target=int(p.get("uid",uid))
             day=dt.date.fromisoformat(p["day"]).isoformat()
@@ -264,8 +273,6 @@ class Page(BaseHTTPRequestHandler):
                 else:
                     check(d.execute("select 1 from tasks where id=? and uid=? and day=?",(p["task"],uid,day)).fetchone(),"练习与日期不匹配")
                     d.execute("insert or replace into logs values(?,?,?)",(p["task"],p["note"],url))
-            elif act=="ai":
-                return self.ai(d,uid,target,day,p)
             else: raise ValueError("未知操作")
             d.commit()
             panel = {"mark-lesson":"review","task":"practice","rating":"review","remove-rating":"review","log":"practice","extra":"practice"}.get(act,"practice")
@@ -273,10 +280,42 @@ class Page(BaseHTTPRequestHandler):
         d.commit()
         self.go("/")
 
+    def assistant_page(self,d,uid,target,day,mode="课程问答",question="",answer="",error=""):
+        modes=["课程问答","通用对话"]
+        if target: modes.append("个人周报")
+        if uid==0 and target: modes.append("教师反馈草稿")
+        check(mode in modes,"当前角色或学习记录不支持此用途")
+        values={"uid":target,"day":day}
+        person=d.execute("select name from users where id=?",(target,)).fetchone()
+        check(person is not None,"学生不存在")
+        back="/?"+urlencode(values)
+        body=f'<a href="{e(back)}">‹ 返回学习空间</a><h1>AI 助教</h1>'
+        if target: body+=f'<p>{e(person[0])} · 学习日期 {e(day)}</p>'
+        choices='<fieldset class="ai-modes"><legend>想做什么？</legend>'
+        for m in modes:
+            checked="checked" if m==mode else ""
+            choices+=f'<label><input type="radio" name="mode" value="{e(m)}" {checked}><span>{e(m)}</span></label>'
+        choices+='</fieldset><label>问题或补充要求<textarea name="question" rows="3" maxlength="4000" placeholder="周报和反馈草稿可直接生成">'+e(question)+'</textarea></label>'
+        body+=form("ai",choices,"发送",values)
+        if answer: body+=card(e(mode),f'<p class="prose">{e(answer)}</p>')
+        if error: body+=f'<p role="status">{e(error)}</p>'
+        elif not os.environ.get("DEEPSEEK_API_KEY"): body+='<p class="ai-status">当前环境尚未连接 DeepSeek，可先浏览课程资料。</p>'
+        docs=d.execute("select title,url from docs order by id desc")
+        body+=details("课程知识库","".join(f'<p>{e(t)}{media(u)}</p>' for t,u in docs) or "<p>尚未收录资料。</p>")
+        if uid==0: body+=details("收录课程资料",form("doc",field("资料标题","title")+field("正文摘录","body")+field("飞书原文","url","url"),"保存资料",values))
+        return self.html(body)
+
     def ai(self,d,uid,target,day,p):
         mode=p["mode"]
         key=os.environ.get("DEEPSEEK_API_KEY")
-        check(key,"尚未配置 DeepSeek API 密钥，请联系教师。")
+        question=p.get("question","").strip()
+        def display(**kwargs):
+            return self.assistant_page(d,uid,target,day,mode,question,**kwargs)
+        if mode in ("教师反馈草稿","个人周报"):
+            check(target and (uid==0 or (mode=="个人周报" and uid==target)),"无权生成该内容")
+        if mode in ("课程问答","通用对话") and not question:
+            return display(error="请输入想问的问题。")
+        if not key: return display(error="当前环境尚未连接 DeepSeek。你的问题已保留。")
         context=""
         if mode=="课程问答":
             docs=d.execute("select title,body,url from docs order by id desc limit 40").fetchall()
@@ -293,8 +332,8 @@ class Page(BaseHTTPRequestHandler):
         try:
             with urllib.request.urlopen(req,timeout=45) as response:
                 result=json.load(response)["choices"][0]["message"]["content"]
-        except Exception: raise ValueError("AI 服务暂时不可用，请检查模型配置后重试")
-        self.html(card(e(mode),f'<p class="prose">{e(result)}</p><a href="/?uid={target}&day={day}">返回个人主页</a>'))
+        except Exception: return display(error="AI 服务暂时不可用，请稍后重试。")
+        return display(answer=result)
     def view(self,d,user,path,q):
         if not user:
             if path not in ("/teacher","/student"):
@@ -346,13 +385,18 @@ class Page(BaseHTTPRequestHandler):
         allowed=teacher or target==uid or d.execute("select 1 from grants where owner=? and viewer=? and state='allowed'",(target,uid)).fetchone()
         check(allowed,"请先申请查看权限")
         day=dt.date.fromisoformat(q.get("day",dt.date.today().isoformat())).isoformat()
+        ai_target=target if teacher else uid
+        if path in ("/assistant","/ai"):
+            check(teacher or uid==target,"无权使用该学生的学习记录")
+            return self.assistant_page(d,uid,ai_target,day)
+        assistant_url="/assistant?"+urlencode({"uid":ai_target,"day":day})
         menu=form("logout","","退出登录")
         image=d.execute("select image from avatars where uid=?",(uid,)).fetchone()
         change_avatar='<label>选择照片<input type="file" accept="image/*" data-photo></label><span role="status"></span><input type="hidden" name="image">'
         profile=details(avatar(user["name"],image[0] if image else None)+'<span>我的头像</span>',
                         '<form method="post" action="/avatar" data-avatar>'+change_avatar+'<button disabled>保存头像</button></form>'+
                         (form("avatar","","恢复姓名头像",{"image":""}) if image else ""))
-        body='<div class="top"><strong>'+("教师工作台" if teacher else "学生空间")+'</strong>'+menu+'</div>'+profile
+        body='<div class="top"><strong>'+("教师工作台" if teacher else "学生空间")+'</strong>'+f'<a class="assistant-link" href="{e(assistant_url)}">AI 助教</a>'+menu+'</div>'+profile
         if teacher:
             body+=details("学生名册 · "+str(len(people))+" 人",''.join(f'<p><a href="/?uid={s[0]}">{avatar(s[2],s[3])} {e(s[2])}　{e(s[1])}</a></p>' for s in people) or '<p>学生注册后会出现在这里。</p>')
         if target:
@@ -420,11 +464,6 @@ class Page(BaseHTTPRequestHandler):
                     work+=details("其他 · 自主加练",content)
                 body+=card("课后练习",work)
             body+='</div>'
-            if uid==target or teacher:
-                modes=["课程问答","通用对话","个人周报"]+(["教师反馈草稿"] if teacher else [])
-                body+=details("AI 助教",form("ai",select("用途","mode",modes)+field("问题或补充要求","question",required=False),"生成回答",hidden))
-        if teacher:
-            body+=details("共享课程知识库",form("doc",field("资料标题","title")+field("供助教引用的正文摘录","body")+field("飞书原文","url","url"),"收录资料"))
         docs=d.execute("select title,url from docs order by id desc")
         body+=details("课程资料",''.join(f'<p>{e(t)}{media(u)}</p>' for t,u in docs) or '<p>教师尚未收录资料。</p>')
         if uid:
