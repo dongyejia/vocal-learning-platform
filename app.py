@@ -202,7 +202,8 @@ class Page(BaseHTTPRequestHandler):
                 return self.ai(d,uid,target,day,p)
             else: raise ValueError("未知操作")
             d.commit()
-            return self.go("/?"+urlencode({"uid":target,"day":day}))
+            panel = {"task":"practice","rating":"review","remove-rating":"review","log":"checkin","extra":"checkin"}.get(act,"practice")
+            return self.go("/?"+urlencode({"uid":target,"day":day,"panel":panel}))
         d.commit()
         self.go("/")
 
@@ -267,13 +268,21 @@ class Page(BaseHTTPRequestHandler):
             person=d.execute("select * from users where id=?",(target,)).fetchone()
             check(person is not None,"找不到该学生")
             body+=f'<h1>{e(person["name"])}的个人主页</h1><p>学号　{e(person["num"])}</p>'
+            panels={"review":"评价体系","practice":"课后练习","checkin":"练习打卡"}
+            panel=q.get("panel","review" if teacher else "practice")
+            if panel not in panels: panel="practice"
             hidden={"uid":target,"day":day}
-            body+=f'<form class="date" method="get"><input type="hidden" name="uid" value="{target}">'+field("学习日期","day","date",day)+'<button>查看日期</button></form>'
+            body+=f'<form class="date" method="get"><input type="hidden" name="panel" value="{panel}"><input type="hidden" name="uid" value="{target}">'+field("学习日期","day","date",day)+'<button>查看日期</button></form>'
             days=d.execute("select day from tasks where uid=? union select day from ratings where uid=? union select day from extra where uid=? order by day desc",(target,)*3)
-            body+='<nav class="history">'+''.join(f'<a href="/?uid={target}&day={x[0]}">{x[0]}</a>' for x in days)+'</nav>'
+            body+='<nav class="history">'+''.join(f'<a href="/?uid={target}&amp;day={x[0]}&amp;panel={panel}">{x[0]}</a>' for x in days)+'</nav>'
             tasks=d.execute("select tasks.*,logs.note,logs.url from tasks left join logs on tasks.id=logs.task where uid=? and day=? order by tasks.id",(target,day)).fetchall()
             ratings=d.execute("select kind,status,note from ratings where uid=? and day=? order by rowid",(target,day)).fetchall()
-            body+='<div class="cards">'
+            navigation=""
+            for key,title in panels.items():
+                href="/?"+urlencode({**hidden,"panel":key})
+                current=' aria-current="page"' if key==panel else ""
+                navigation+=f'<a href="{e(href)}"{current}>{title}</a>'
+            body+=f'<nav class="lesson-nav" aria-label="本日学习模块">{navigation}</nav><div class="cards">' 
             review=""
             for kind,status,note in ratings:
                 badge=STATES.index(status) if status in STATES else 3
@@ -287,10 +296,10 @@ class Page(BaseHTTPRequestHandler):
             if teacher:
                 custom=[r[0] for r in d.execute("select name from rating_tags order by name") if r[0] not in DIMS]
                 review+=details("添加评价标签",form("rating",select("选择已有标签","kind",["",*DIMS,*custom])+field("或新建标签","custom",required=False)+select("档位","status",STATES)+field("备注（选填）","note",required=False),"保存标记",hidden))
-            body+=card("评价体系",review)
+            if panel=="review": body+=card("评价体系",review)
             work=''.join(f'<p><small>{e(t["kind"])}</small><br>{e(t["title"])}</p>' for t in tasks) or '<p>教师尚未布置当日练习。</p>'
             if teacher: work+=form("task",select("练习类型","kind",TYPES)+field("具体要求","title"),"布置练习",hidden)
-            body+=card("课后练习",work)
+            if panel=="practice": body+=card("课后练习",work)
             def entry(title,note,url,task=None):
                 item=f'<h3>{e(title)}</h3><p>{e(note or ("已提交附件" if url else "暂无打卡"))}{media(url)}</p>'
                 if uid==target:
@@ -299,7 +308,8 @@ class Page(BaseHTTPRequestHandler):
                 return item
             logs=''.join(entry(t["title"],t["note"],t["url"],t["id"]) for t in tasks)
             extra=d.execute("select note,url from extra where uid=? and day=?",(target,day)).fetchone()
-            body+=card("练习打卡",logs+entry("其他",*(extra or ("",""))))+'</div>'
+            if panel=="checkin": body+=card("练习打卡",logs+entry("其他",*(extra or ("",""))))
+            body+='</div>'
             if uid==target or teacher:
                 modes=["课程问答","通用对话","个人周报"]+(["教师反馈草稿"] if teacher else [])
                 body+=details("AI 助教",form("ai",select("用途","mode",modes)+field("问题或补充要求","question",required=False),"生成回答",hidden))
