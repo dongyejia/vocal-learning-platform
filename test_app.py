@@ -133,6 +133,23 @@ class ClassroomTest(unittest.TestCase):
                 self.assertIn("已到期",peer("/contacts"))
                 peer("/request",owner=1)
                 student("/grant",viewer=2,decision="yes",duration="1")
+                other_teacher=client()
+                other_teacher("/login",role="teacher",password=pw)
+                new_code="test-new-code"
+                for who,old in [(student,pw),(teacher,"incorrect")]:
+                    with self.assertRaises(urllib.error.HTTPError):
+                        who("/change-code",current=old,password=new_code,confirm=new_code)
+                teacher("/change-code",current=pw,password=new_code,confirm=new_code)
+                self.assertNotIn("教师工作台",other_teacher("/"))
+                with self.assertRaises(urllib.error.HTTPError):
+                    other_teacher("/login",role="teacher",password=pw)
+                other_teacher("/login",role="teacher",password=new_code)
+                self.assertIn("测试甲甲",other_teacher("/contacts"))
+                self.assertIn("句尾稳定",other_teacher("/?uid=1&day=2026-12-12&panel=review"))
+                self.assertIn("已练两遍",other_teacher("/?uid=1&day=2026-12-12&panel=practice"))
+                self.assertIn("句尾稳定",peer("/?uid=1&day=2026-12-12&panel=review"))
+                teacher("/recover",role="teacher",key=(app.DATA/"teacher-recovery.txt").read_text(),password="reset-code")
+                self.assertIn("已练两遍",teacher("/?uid=1&day=2026-12-12&panel=practice"))
                 student("/grant", viewer=2, decision="no")
                 with self.assertRaises(urllib.error.HTTPError): peer("/?uid=1")
             finally:

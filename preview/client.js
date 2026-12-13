@@ -24,7 +24,9 @@ function loginHelp(role) {
   const login = main.querySelector('form[action="/login"]');
   if (login) {
     if (role === "student") login.elements.num.value = "001";
-    login.elements.password.value = "1234";
+    let defaultCode = true;
+    try { defaultCode = role !== "teacher" || !localStorage.getItem("teacher-code-set"); } catch {}
+    if (defaultCode) login.elements.password.value = "1234";
     login.querySelector("button").textContent = "登录体验";
   }
   const box=document.createElement("details");
@@ -74,7 +76,7 @@ async function loadRuntime() {
   if(typeof WebAssembly==="undefined") throw Error("当前浏览器不支持运行组件，请用系统浏览器打开。");
   stage="正在下载预览组件";
   const [{loadPyodide}, app, adapter] = await Promise.all([
-    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=navigation-1"), source("./adapter.py?v=navigation-1")
+    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=navigation-2"), source("./adapter.py?v=navigation-2")
   ]);
   const py = await loadPyodide({indexURL: runtimeURL});
   stage="正在加载数据库组件";
@@ -148,6 +150,22 @@ async function visit(path, method="GET", fields="") {
       if (id !== revision) return;
       remember(result.session);
       const doc = new DOMParser().parseFromString(result.html,"text/html");
+      if (method==="POST" && result.status===400 && ["/login","/change-code","/recover"].includes(path)) {
+        const form=main.querySelector('form[action="'+path+'"]');
+        if (form) {
+          const message=form.querySelector("[role=alert]") || document.createElement("p");
+          message.setAttribute("role","alert");
+          message.textContent=doc.querySelector("main p").textContent;
+          form.prepend(message);
+          notice.hidden=true;
+          message.scrollIntoView({block:"center"});
+          return;
+        }
+      }
+      if (result.status===200 && (path==="/change-code" ||
+          (path==="/recover" && new URLSearchParams(fields).get("role")==="teacher"))) {
+        try { localStorage.setItem("teacher-code-set","1"); } catch {}
+      }
       main.replaceChildren(...doc.querySelector("main").childNodes);
       for (const a of main.querySelectorAll('a[href^="/"]')) a.setAttribute("href","#"+a.getAttribute("href"));
       const route = result.path.split("?")[0];

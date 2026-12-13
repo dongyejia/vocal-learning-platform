@@ -216,7 +216,7 @@ class Page(BaseHTTPRequestHandler):
     def change(self,d,user,act,p,token):
         num=p.get("num","").strip()
         pw=p.get("password","")
-        if act in ("register","recover"):
+        if act in ("register","recover","change-code"):
             check(8<=len(pw)<=128,"密码或授权码须为 8–128 个字符")
         if act=="register":
             check(num and len(num)<=40 and p["name"].strip(),"请填写姓名和学号")
@@ -224,20 +224,29 @@ class Page(BaseHTTPRequestHandler):
             d.execute("insert into users(num,name,pass,recovery) values(?,?,?,?)",(num,p["name"].strip(),digest(pw),digest(recovery)))
             d.commit()
             return self.html(card("保存你的找回码",f'<p>忘记密码时使用，请单独保存。</p><code>{recovery}</code><p><a href="/student">去登录</a></p>'))
-        if act in ("login","recover"):
-            teacher=p.get("role")=="teacher"
+        if act in ("login","recover","change-code"):
+            teacher=act=="change-code" or p.get("role")=="teacher"
+            # Serialize credential verification and session creation with code changes.
+            d.execute("begin immediate")
             target=d.execute("select * from users where id=0" if teacher else "select * from users where num=?",() if teacher else (num,)).fetchone()
-            if act=="recover":
-                check(target and verify(p["key"],target["recovery"]),"找回码或学号有误")
-                if teacher and p.get("intent")=="setup":
-                    check(not target["pass"],"已设置授权码，请使用找回授权码入口")
+            if act in ("recover","change-code"):
+                if act=="change-code":
+                    check(user and user["id"]==0 and d.execute(
+                        "select 1 from sessions where token=? and uid=0 and expires>unixepoch()",(token,)
+                    ).fetchone(),"请先登录教师端")
+                    check(verify(p["current"],target["pass"]),"当前授权码不正确")
+                    check(pw==p["confirm"] and pw!=p["current"],"两次输入的新授权码须一致，并且与当前授权码不同")
+                else:
+                    check(target and verify(p["key"],target["recovery"]),"找回码或学号有误")
+                    if teacher and p.get("intent")=="setup":
+                        check(not target["pass"],"已设置授权码，请使用找回授权码入口")
                 d.execute("update users set pass=? where id=?",(digest(pw),target["id"]))
                 d.execute("delete from sessions where uid=?",(target["id"],))
             else: check(target and verify(pw,target["pass"]),"登录信息有误")
             key=secrets.token_urlsafe(32)
             d.execute("insert into sessions values(?,?,unixepoch()+43200)",(key,target["id"]))
             d.commit()
-            return self.go("/",key)
+            return self.go("/profile?updated=code" if act=="change-code" else "/",key)
         check(user is not None,"请先登录")
         uid=user["id"]
         if act=="logout":
@@ -434,10 +443,12 @@ class Page(BaseHTTPRequestHandler):
         d.execute("insert into chat_turns(owner,student,day,mode,question,answer) values(?,?,?,?,?,?)",(uid,target,day,mode,prompt,result))
         d.commit()
         return self.go("/assistant?"+urlencode({"uid":target,"day":day}))
-    def profile(self,d,user):
+    def profile(self,d,user,q):
         uid=user["id"]
         photo=d.execute("select image from avatars where uid=?",(uid,)).fetchone()
         body='<a href="/">‹ 返回学习空间</a><section class="profile"><h1>个人信息</h1>'
+        if not uid and q.get("updated")=="code":
+            body+='<p role="status">授权码已更换。其他设备需要重新登录。</p>'
         portrait=avatar(user["name"],photo[0] if photo else None,uid)
         body+=f'<form method="post" action="/avatar" data-avatar><label class="choose-photo">{portrait}更换头像<input type="file" accept="image/*" data-photo></label><span role="status"></span><input type="hidden" name="image"><button disabled>保存头像</button></form>'
         if photo:
@@ -447,6 +458,12 @@ class Page(BaseHTTPRequestHandler):
             change=field("新学号","num")+field("当前密码","password","password")
             body+=details("账号迁移 · 更换学号",'<p>用新学号登录，保留原有学习记录和授权关系。新学号须未注册。</p>'+form("migrate",change,"确认迁移"))
             body+=f'<small>当前学号　{e(user["num"])}</small>'
+        else:
+            fields=(field("当前授权码","current","password")+
+                    field("新授权码（8–128 个字符）","password","password")+
+                    field("确认新授权码","confirm","password"))
+            body+=details("更换教师授权码","<p>保留全部课堂记录，其他设备需使用新授权码登录。</p>"+
+                          form("change-code",fields,"确认更换"))
         body+=form("logout","","退出登录")
         self.html(body+'</section>')
 
@@ -578,7 +595,7 @@ class Page(BaseHTTPRequestHandler):
         uid=user["id"]
         teacher=uid==0
         if path=="/profile":
-            return self.profile(d,user)
+            return self.profile(d,user,q)
         if path in ("/contacts","/contact"):
             if path=="/contacts":
                 return self.contacts(d,uid,q)
