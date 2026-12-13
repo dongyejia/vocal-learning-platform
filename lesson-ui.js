@@ -1,3 +1,25 @@
+// The native link works in both the static preview and the server app.
+const courseLibraryUrl = "";
+const libraryLink = document.querySelector(".library-link");
+if (courseLibraryUrl) {
+  libraryLink.href = courseLibraryUrl;
+  libraryLink.rel = "noreferrer";
+} else {
+  const info = document.createElement("span");
+  info.className = "library-info";
+  info.setAttribute("role","status");
+  libraryLink.after(info);
+  let timeout;
+  libraryLink.onclick = () => {
+    info.textContent = "飞书知识库链接待设置";
+    clearTimeout(timeout);
+    timeout = setTimeout(() => { info.textContent = ""; }, 2800);
+  };
+  libraryLink.onkeydown = event => {
+    if (event.key === "Enter") libraryLink.click();
+  };
+}
+
 function dismissSheet(sheet) {
   if (!sheet.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
     sheet.close();
@@ -138,6 +160,60 @@ document.addEventListener("click",event=>{
   let previous = "";
   let previousPanel;
 
+  const preview = location.pathname.includes("/preview/");
+  const brand = document.querySelector("header a");
+  const back = document.createElement("a");
+  back.className = "back-link";
+  back.textContent = "‹ 返回";
+  brand.before(back);
+  const prefix = preview ? "#" : "";
+  const currentPath = () => preview ? location.hash.slice(1) || "/" : location.pathname + location.search;
+
+  // Remember the parent, not every date change or draft submitted inside a screen.
+  function rememberParent(key) {
+    try { sessionStorage.setItem("parent:" + key, currentPath()); } catch {}
+  }
+
+  function parentPath(key, fallback) {
+    try {
+      const stored = sessionStorage.getItem("parent:" + key);
+      if (stored && /^\/(?:contacts)?(?:\?|$)/.test(stored)) return stored;
+    } catch {}
+    return fallback;
+  }
+
+  main.addEventListener("click", event => {
+    const link = event.target.closest("a");
+    if (!link) return;
+    const route = link.getAttribute("href").replace(/^#/, "").split("?")[0];
+    if (main.querySelector(".directory") && route === "/profile") rememberParent(route);
+    if (!main.querySelector(".top")) return;
+    if (route === "/assistant" || route === "/profile") rememberParent(route);
+    if (route === "/contacts" && !main.querySelector(".read-only,.teacher-space")) rememberParent(route);
+  });
+
+  function updateBack() {
+    const home = Boolean(main.querySelector(".cover"));
+    brand.hidden = !home;
+    back.hidden = home;
+    if (home) return;
+    const old = main.querySelector(":scope > a:first-child,.chat-bar a,.space-back");
+    let target = old?.getAttribute("href").replace(/^#/, "") || "/";
+    if (old) old.hidden = true;
+    const path = currentPath();
+    const route = path.split("?")[0];
+    if (main.querySelector(".top")) {
+      target = main.querySelector(".read-only,.teacher-space") ? "/contacts" : "/home";
+    } else if (main.querySelector(".profile,.directory,.chat")) {
+      target = parentPath(route, target);
+    } else if (main.querySelector("form[action='/recover'],form[action='/register']")) {
+      target = route;
+    } else if (main.querySelector("form[action='/login']")) {
+      target = "/home";
+    }
+    back.href = prefix + target;
+  }
+
   function syncDuration(select) {
     const until = select.form.elements.until;
     const custom = select.value === "custom";
@@ -213,6 +289,7 @@ document.addEventListener("click",event=>{
 
   function render() {
     observer?.disconnect();
+    updateBack();
     main.querySelectorAll('select[name="duration"]').forEach(syncDuration);
     const section = main.querySelector(".cards > section");
     if (main.querySelector(".cover")) {
@@ -236,9 +313,9 @@ document.addEventListener("click",event=>{
       }
       if (section && !section.querySelector(".module-word")) lesson(section);
       previous = "space";
-    } else if (main.querySelector(".directory,.library,.profile,.contact-card")) {
+    } else if (main.querySelector(".directory,.profile,.contact-card")) {
       enter(main.querySelector("section"), {transform:"translateX(22px)"}, 320);
-      revealRows(main.querySelectorAll(".person,.permission,.resource,.profile > form"));
+      revealRows(main.querySelectorAll(".person,.permission,.profile > form"));
       previous = "directory";
     } else {
       enter(main.querySelector("section"), {transform:"translateX(24px)", clipPath:"inset(0 0 0 12%)"});

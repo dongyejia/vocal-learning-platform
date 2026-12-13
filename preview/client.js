@@ -54,7 +54,7 @@ function loginHelp(role) {
   main.append(box);
 }
 function showEntry(path) {
-  if(path==="/"){main.innerHTML=cover;return true}
+  if(path==="/" || path==="/home"){main.innerHTML=cover;return true}
   const role=({"/teacher?mode=setup":"teacher-setup","/teacher?mode=recover":"teacher-recover","/student?mode=register":"register","/student?mode=recover":"recover"})[path] || path.slice(1);
   if(!["student","teacher","teacher-setup","teacher-recover","register","recover"].includes(role))return false;
   main.replaceChildren(document.querySelector("#entry-"+role).content.cloneNode(true));
@@ -74,7 +74,7 @@ async function loadRuntime() {
   if(typeof WebAssembly==="undefined") throw Error("当前浏览器不支持运行组件，请用系统浏览器打开。");
   stage="正在下载预览组件";
   const [{loadPyodide}, app, adapter] = await Promise.all([
-    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=directory-1"), source("./adapter.py?v=directory-1")
+    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=navigation-1"), source("./adapter.py?v=navigation-1")
   ]);
   const py = await loadPyodide({indexURL: runtimeURL});
   stage="正在加载数据库组件";
@@ -104,6 +104,20 @@ function here() {
   const path = location.hash.slice(1);
   return path.startsWith("/") ? path : "/";
 }
+// For an in-app return, pop the matching entry instead of pushing the parent again.
+let pendingNavigation;
+document.addEventListener("click", event => {
+  const link=event.target.closest('a[href^="#/"]');
+  if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const target=link.hash.slice(1);
+  if (link.classList.contains("back-link")) {
+    event.preventDefault();
+    if (history.state?.parent === target) history.back();
+    else location.replace("#"+target);
+  } else if (target!==here()) {
+    pendingNavigation={parent:here(),target};
+  }
+});
 async function visit(path, method="GET", fields="") {
   if(busy && method==="POST")return;
   const keepPlace = main.querySelector(".lesson-nav") &&
@@ -140,7 +154,7 @@ async function visit(path, method="GET", fields="") {
       if ((route === "/teacher" || route === "/student") && main.querySelector('form[action="/login"]')) {
         loginHelp(route.slice(1));
       }
-      history.replaceState(null,"","#"+result.path);
+      history.replaceState(history.state,"","#"+result.path);
       notice.hidden=persistent;
       if(!persistent) notice.textContent="临时预览：当前浏览器限制本机存储，关闭页面后记录会清空。";
       window.scrollTo(0, keepPlace && main.querySelector(".lesson-nav") ? previousY : 0);
@@ -161,5 +175,11 @@ document.addEventListener("submit",event=>{
   if(form.method.toLowerCase()==="get") visit("/?"+fields);
   else visit(form.getAttribute("action"),"POST",fields);
 });
-window.addEventListener("hashchange",()=>visit(here()));
+window.addEventListener("hashchange",()=>{
+  if (pendingNavigation?.target===here()) {
+    history.replaceState({parent:pendingNavigation.parent},"");
+  }
+  pendingNavigation=null;
+  visit(here());
+});
 if(here()!=="/" || currentSession) visit(here());

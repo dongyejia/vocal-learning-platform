@@ -52,7 +52,7 @@ def render(path, method, fields, session):
                             db.execute("update users set pass=? where id=? and pass is null",(app.digest("1234"),uid))
                 session = app.secrets.token_urlsafe(32)
                 db.execute("insert into sessions values(?,?,unixepoch()+43200)", (session, uid))
-            path = "/library" if values.get("next")==["library"] else "/"
+            path = "/"
             method, fields = "GET", ""
     for _ in range(4):
         request = PreviewRequest(path, fields, session)
