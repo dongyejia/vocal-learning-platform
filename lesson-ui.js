@@ -48,7 +48,23 @@ document.addEventListener("click", event => {
   const grades=["未完成","完成","执行不到位"];
   const sheet=document.createElement("dialog");
   sheet.className="tag-sheet";
-  sheet.innerHTML='<div class="sheet-head"><h2>标记本节课</h2><button type="button" class="quiet" data-close>取消</button></div><div class="sheet-body"><div class="picker-head"><label>选择标签<input type="search" placeholder="搜索标签"></label><button type="button" aria-label="新建标签" data-plus>＋</button></div><form class="new-tag" hidden><label>标签名称<input maxlength="60" required></label><button>添加并选中</button></form><div class="chips"></div><h3 class="count"></h3><div class="bulk"></div><div class="rows"></div></div><form class="sheet-save" method="post" action="/mark-lesson"><button>保存本节评价</button></form>';
+  sheet.innerHTML=`
+    <div class="sheet-head"><h2>标记本节课</h2><button type="button" class="quiet" data-close>取消</button></div>
+    <div class="sheet-body">
+      <div class="picker-head">
+        <label>选择标签<input type="search" placeholder="搜索标签"></label>
+        <button type="button" aria-label="新建标签" data-plus>＋</button>
+      </div>
+      <form class="new-tag" hidden>
+        <label>本节标签名称<input maxlength="60" required></label>
+        <div><button type="submit">添加并选中</button><button type="button" class="quiet" data-abort>取消</button></div>
+      </form>
+      <div class="chips"></div>
+      <h3 class="count"></h3>
+      <small>点击已选标签名称可改名。新增和修改仅用于本节课。</small>
+      <div class="rows"></div>
+    </div>
+    <form class="sheet-save" method="post" action="/mark-lesson"><button>保存本节评价</button></form>`;
   document.body.append(sheet);
   const find=s=>sheet.querySelector(s);
   const button=(text,fn)=>{const b=document.createElement("button");b.type="button";b.textContent=text;b.onclick=fn;return b};
@@ -62,12 +78,15 @@ document.addEventListener("click", event => {
   }
   function paint(){
     chips();find(".count").textContent="已选 "+draft.size+" 项";
-    const bulk=find(".bulk");bulk.replaceChildren();
-    if(draft.size){bulk.append("全部设为");for(const grade of grades)bulk.append(button(grade,()=>{for(const row of draft.values())row[0]=grade;paint()}))}
     const rows=find(".rows");rows.replaceChildren();
     for(const [name,row] of draft){
-      const label=document.createElement("label");label.textContent=name;
+      const label=document.createElement("div");
+      label.className="tag-row";
+      const edit=button(name,()=>openEditor(name));
+      edit.setAttribute("aria-label","编辑标签 "+name);
+      label.append(edit);
       const select=document.createElement("select");
+      select.setAttribute("aria-label",name+"的档位");
       for(const g of ["请选择档位",...grades])select.add(new Option(g,grades.includes(g)?g:""));
       select.value=row[0]||"";select.onchange=()=>{row[0]=select.value};
       label.append(select);const memo=document.createElement("details");const summary=document.createElement("summary");summary.textContent=row[1]?"查看或编辑备注":"添加备注";
@@ -76,8 +95,51 @@ document.addEventListener("click", event => {
     }
   }
   const fresh=find(".new-tag");
-  find("[data-plus]").onclick=()=>{fresh.hidden=!fresh.hidden;if(!fresh.hidden){fresh.querySelector("input").value=find("[type=search]").value;fresh.querySelector("input").focus()}};
-  fresh.onsubmit=e=>{e.preventDefault();e.stopPropagation();const name=fresh.querySelector("input").value.trim();if(!name)return;if(!tags.includes(name))tags.push(name);if(!draft.has(name))draft.set(name,[null,""]);fresh.hidden=true;find("[type=search]").value="";paint()};
+  const nameInput=fresh.querySelector("input");
+  let editing;
+  function openEditor(name) {
+    editing=name;
+    fresh.hidden=false;
+    nameInput.value=name || find("[type=search]").value;
+    nameInput.setCustomValidity("");
+    fresh.querySelector("button").textContent=name ? "确认改名" : "添加并选中";
+    find(".sheet-save button").disabled=true;
+    find(".chips").inert=true;
+    nameInput.focus();
+    nameInput.select();
+    fresh.scrollIntoView({block:"nearest"});
+  }
+  function closeEditor() {
+    fresh.hidden=true;
+    find(".sheet-save button").disabled=false;
+    find(".chips").inert=false;
+  }
+  find("[data-plus]").onclick=()=>openEditor();
+  find("[data-abort]").onclick=closeEditor;
+  nameInput.oninput=()=>nameInput.setCustomValidity("");
+  fresh.onsubmit=event=>{
+    event.preventDefault();
+    event.stopPropagation();
+    const name=nameInput.value.trim();
+    if(!name || (name!==editing && tags.includes(name))) {
+      nameInput.setCustomValidity(name ? "已有同名标签，请换一个名称" : "请填写标签名称");
+      nameInput.reportValidity();
+      return;
+    }
+    if(editing) {
+      tags[tags.indexOf(editing)]=name;
+      const row=draft.get(editing);
+      draft.delete(editing);
+      draft.set(name,row);
+    } else {
+      tags.push(name);
+      draft.set(name,[null,""]);
+    }
+    closeEditor();
+    find("[type=search]").value="";
+    paint();
+    find(".rows .tag-row:last-of-type").scrollIntoView({block:"nearest"});
+  };
   find("[type=search]").oninput=chips;
   find("[data-close]").onclick=()=>dismissSheet(sheet);
   sheet.onclose=()=>{sheet.remove();trigger.focus()};
@@ -199,7 +261,8 @@ document.addEventListener("click",event=>{
     state[tab] = {
       path:tab === "profile" ? "/profile" : path, scroll:window.scrollY,
       open:[...main.querySelectorAll("details")].map(item => item.open),
-      filter:main.querySelector("[data-filter]")?.value
+      filter:main.querySelector("[data-filter]")?.value,
+      group:main.querySelector('[data-group][aria-pressed="true"]')?.dataset.group
     };
     saveState(account, state);
   }
@@ -218,7 +281,7 @@ document.addEventListener("click",event=>{
       window.scrollTo({top:0, behavior:reduced.matches ? "instant" : "smooth"});
       return;
     }
-    if (tab || link.matches(".person,.switch-student,.student-head a")) savePosition();
+    if (tab || link.matches(".person,.student-row,.switch-student,.student-head a")) savePosition();
     if (tab === "assistant") {
       const state = readState(displayed.account);
       state.returnTo = displayed.tab === "profile" ? "/profile" : displayed.path;
@@ -233,6 +296,7 @@ document.addEventListener("click",event=>{
       if (saved.open?.[i] !== undefined) item.open = saved.open[i];
     });
     const search = main.querySelector("[data-filter]");
+    if (saved.group) main.querySelector('[data-group="'+saved.group+'"]')?.click();
     if (search && saved.filter) {
       search.value = saved.filter;
       search.dispatchEvent(new Event("input", { bubbles:true }));
@@ -260,7 +324,9 @@ document.addEventListener("click",event=>{
     accountLabel.hidden = !primary;
     let parent = old?.getAttribute("href").replace(/^#/, "") || "/";
     if (chat) parent = safePath(state.returnTo, parent);
-    if (dock && !primary) parent = safePath(state.contacts?.path, "/contacts");
+    if (dock && !primary) {
+      parent = dock.dataset.active==="home" ? parent : safePath(state.contacts?.path, "/contacts");
+    }
     if (main.querySelector("form[action='/recover'],form[action='/register']")) parent = path.split("?")[0];
     if (main.querySelector("form[action='/login']")) parent = "/home";
     back.href = prefix + parent;
@@ -276,10 +342,20 @@ document.addEventListener("click",event=>{
     const ai = dock.querySelector('[data-tab="assistant"]');
     if (active === "home") {
       state.assistant = ai.getAttribute("href").replace(/^#/,"");
+      if (account==="0" && primary) state.roster=path;
     } else if (/^\/assistant\?/.test(state.assistant)) {
       ai.href = prefix + state.assistant;
     }
     configureLibrary(dock.querySelector('[data-tab="library"]'));
+    if (account==="0") {
+      const home = dock.querySelector('[data-tab="home"]');
+      const roster = /^\/(?:\?day=[0-9-]+)?$/.test(state.roster) ? state.roster : "/";
+      home.href=prefix+roster;
+      if (!primary && active==="home") {
+        back.href=prefix+roster;
+        main.querySelector(".switch-student").href=back.href;
+      }
+    }
     const index = ["home","contacts","assistant","library","profile"].indexOf(active);
     dock.style.setProperty("--slot", index);
     const marker = document.createElement("span");
@@ -312,16 +388,83 @@ document.addEventListener("click",event=>{
     until.required = custom;
   }
 
+  function setupMentions(form) {
+    const input = form.elements.question;
+    const menu = form.querySelector(".sources");
+    const toggle = form.querySelector("[data-mention]");
+    const status = form.querySelector("[data-mode]");
+    const options = [...menu.querySelectorAll("[data-source]")];
+    const sourcePattern = /(^|[^a-zA-Z0-9_.])[@＠](飞书知识库|知识库|月度总结)/;
+    function show(open) {
+      menu.hidden = !open;
+      toggle.setAttribute("aria-expanded",String(open));
+    }
+    function update(typing) {
+      const source = input.value.match(sourcePattern)?.[2];
+      status.textContent = source || "通用问答";
+      const prefix = input.value.slice(0,input.selectionStart);
+      const partial = prefix.match(/(?:^|[^a-zA-Z0-9_.])[@＠]([^\s@＠]*)$/);
+      for (const option of options) {
+        option.hidden = Boolean(typing && partial && !option.dataset.source.includes(partial[1]));
+      }
+      show(typing && !source && partial && options.some(option=>!option.hidden));
+    }
+    toggle.onclick = () => {
+      const open = menu.hidden;
+      update(false);
+      show(open);
+      if (open) options[0].focus({preventScroll:true});
+    };
+    for (const option of options) {
+      option.onclick = () => {
+        const before = input.value.slice(0,input.selectionStart);
+        const partial = before.match(/(?:^|[^a-zA-Z0-9_.])([@＠][^\s@＠]*)$/);
+        let text = input.value;
+        if (partial && !sourcePattern.test(text)) {
+          text = before.slice(0,-partial[1].length) + text.slice(input.selectionStart);
+        }
+        const prompt = text.replace(sourcePattern,"$1").trimStart();
+        input.value = "@" + option.dataset.source + " " + prompt;
+        input.focus();
+        input.setSelectionRange(input.value.length,input.value.length);
+        update(false);
+      };
+    }
+    input.oninput = event => { if (!event.isComposing) update(true); };
+    input.oncompositionend = () => update(true);
+    form.onkeydown = event => {
+      if (menu.hidden || event.isComposing) return;
+      if (event.key === "Escape") { show(false); input.focus(); }
+      if (event.key === "ArrowDown" && event.target===input) {
+        event.preventDefault();
+        options.find(option=>!option.hidden)?.focus();
+      }
+    };
+    form.onfocusout = () => requestAnimationFrame(() => {
+      if (!form.contains(document.activeElement)) show(false);
+    });
+    update(false);
+  }
+
   main.addEventListener("change", event => {
     if (event.target.matches('select[name="duration"]')) syncDuration(event.target);
+    if (event.target.matches('.roster input[type=date]') && event.target.value) event.target.form.requestSubmit();
+  });
+  main.addEventListener("click", event => {
+    const button=event.target.closest("[data-group]");
+    if(!button) return;
+    main.querySelectorAll("[data-group]").forEach(item=>item.setAttribute("aria-pressed",item===button));
+    main.querySelector("[data-filter]")?.dispatchEvent(new Event("input",{bubbles:true}));
   });
   main.addEventListener("input", event => {
     if (!event.target.matches("[data-filter]")) return;
     const query = event.target.value.trim().toLowerCase();
     const section = event.target.closest("section");
+    const group=section.querySelector('[data-group][aria-pressed="true"]')?.dataset.group;
     let found = false;
     for (const row of section.querySelectorAll("[data-entry]")) {
-      row.hidden = !row.textContent.toLowerCase().includes(query);
+      const matches=!group || group==="all" || row.dataset.groups.split(" ").includes(group);
+      row.hidden = !matches || !row.textContent.toLowerCase().includes(query);
       if (!row.hidden) found = true;
     }
     section.querySelector("[data-empty]").hidden = found;
@@ -405,6 +548,7 @@ document.addEventListener("click",event=>{
       chapters();
       previous = "home";
     } else if (main.querySelector(".chat")) {
+      setupMentions(main.querySelector(".composer form"));
       if (previous !== "chat") {
         enter(main.querySelector(".chat-bar"), {transform:"translateX(24px)"});
         enter(main.querySelector(".chat-welcome"), {transform:"translateY(30px) scale(.95)"}, 550);
@@ -421,6 +565,10 @@ document.addEventListener("click",event=>{
           {duration:540,easing});
       }
       previous = "chat";
+    } else if (main.querySelector(".roster")) {
+      enter(main.querySelector(".stats"),{transform:"translateY(18px)"});
+      revealRows(main.querySelectorAll(".student-row"),65);
+      previous="roster";
     } else if (main.querySelector(".student-head")) {
       if (previous !== "space") {
         revealRows(main.querySelectorAll(":scope > .student-head, :scope > .calendar, .lesson-nav"));
@@ -460,7 +608,7 @@ document.addEventListener("click",event=>{
     if (!log || log.querySelector(".waiting")) return;
     const msg = document.createElement("p");
     msg.className = "bubble user pending";
-    msg.textContent = form.elements.question.value.trim() || form.elements.mode.value;
+    msg.textContent = form.elements.question.value.trim();
     const wait = document.createElement("small");
     wait.className = "waiting";
     wait.setAttribute("role","status");

@@ -12,12 +12,12 @@ if (!desktop) {
     document.documentElement.classList.add("device-screen");
     document.documentElement.classList.toggle("motion-on",allowMotion());
   }
-  await import("../lesson-ui.js?v=dock-1");
-  await import("./client.js?v=dock-1");
+  await import("../lesson-ui.js?v=roster-1");
+  await import("./client.js?v=roster-1");
 } else {
   const style = document.createElement("link");
   style.rel = "stylesheet";
-  style.href = "./frame.css?v=dock-1";
+  style.href = "./frame.css?v=roster-1";
   document.head.append(style);
   document.documentElement.className = "desktop-preview";
   document.body.innerHTML = `

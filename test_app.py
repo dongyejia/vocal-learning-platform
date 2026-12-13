@@ -5,6 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,10 +42,13 @@ class ClassroomTest(unittest.TestCase):
                     self.assertNotIn('class="dock"',user("/assistant"))
                     self.assertNotIn('class="dock"',user("/home"))
                 self.assertIn('href="/assistant?uid=1&amp;day=2026-12-12"',teacher("/?uid=1&day=2026-12-12"))
-                self.assertIn("教师反馈草稿",teacher("/assistant?uid=1&day=2026-12-12"))
+                self.assertNotIn("教师反馈草稿",teacher("/assistant?uid=1&day=2026-12-12"))
                 self.assertNotIn("教师反馈草稿",student("/assistant"))
-                self.assertIn("课程问答",teacher("/assistant?uid=0"))
-                self.assertNotIn("个人周报",teacher("/assistant?uid=0"))
+                self.assertIn("@飞书知识库",teacher("/assistant?uid=0"))
+                self.assertNotIn('data-source="月度总结"',teacher("/assistant?uid=0"))
+                self.assertIn("我的学生",teacher("/"))
+                self.assertNotIn("标记本节课",teacher("/"))
+                self.assertIn("测试甲",teacher("/"))
                 teacher("/doc", **day, title="练声说明",body="分句练习",url="https://example.com/lesson")
                 self.assertNotIn("练声说明",client()("/library"))
                 self.assertNotIn("练声说明",student("/library"))
@@ -71,6 +75,9 @@ class ClassroomTest(unittest.TestCase):
                 import json
                 batch=json.dumps([{"name":"连音","status":"完成","note":"两个音连接清楚"},{"name":"节奏","status":"未完成"}])
                 teacher("/mark-lesson", **day, changes=batch)
+                self.assertIn("连音",teacher("/?uid=1&day=2026-12-12"))
+                self.assertNotIn("连音",teacher("/?uid=1&day=2026-12-13"))
+                self.assertIn('data-groups="marked pending"',teacher("/?day=2026-12-12"))
                 view=student("/?day=2026-12-12&panel=review")
                 self.assertIn("两个音连接清楚",view)
                 self.assertIn("节奏",view)
@@ -111,6 +118,18 @@ class ClassroomTest(unittest.TestCase):
                 self.assertNotIn("已练两遍", student("/?day=2026-12-13&panel=checkin"))
                 peer("/register", name="测试乙", num="C01", password=pw)
                 peer("/login", num="C01", password=pw)
+                self.assertNotIn("节奏",teacher("/?uid=2&day=2026-12-12"))
+                with patch.object(app.Page,"demo_chat",True,create=True):
+                    self.assertIn("知识库已收录：练声说明",student("/ai",**day,question="@飞书知识库 怎样练习？"))
+                    general=student("/ai",**day,question="接下来呢？")
+                    self.assertIn("助教 · 通用问答",general.split("接下来呢？")[-1])
+                    summary=student("/ai",**day,question="@月度总结")
+                    self.assertIn("练习打卡 2/3",summary)
+                    self.assertIn("本月暂无布置的练习",student("/ai",day="2026-11-30",question="@月度总结"))
+                    with self.assertRaises(urllib.error.HTTPError):
+                        student("/ai",**day,question="@教师反馈草稿")
+                    with self.assertRaises(urllib.error.HTTPError):
+                        teacher("/ai",**day,question="@教师反馈草稿")
                 self.assertIn("师生通讯录",peer("/contacts"))
                 self.assertIn("授课教师",peer("/contact?uid=0"))
                 self.assertNotIn("申请查看主页",peer("/contact?uid=0"))
