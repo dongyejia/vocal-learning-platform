@@ -28,13 +28,22 @@ class ClassroomTest(unittest.TestCase):
                 return visit
             try:
                 student, teacher, peer = client(), client(), client()
-                pw = "test-password"
+                pw = " 密码!abcd"
+                code = "0123"
+                for invalid in ("123", "12345", "１２３４", "abcd"):
+                    with self.assertRaises(urllib.error.HTTPError):
+                        teacher("/recover",role="teacher",key=(app.DATA/"teacher-recovery.txt").read_text(),password=invalid)
+                with self.assertRaises(urllib.error.HTTPError):
+                    student("/register",name="短密码",num="A01",password="1234567",role="teacher")
+                for path in ("/","/student","/teacher"):
+                    self.assertIn(app.FEEDBACK,client()(path))
                 receipt = student("/register", name="测试甲", num="A01", password=pw)
                 recovery = receipt.split("<code>")[1].split("</code>")[0]
                 student("/login", num="A01", password=pw)
-                teacher("/recover", role="teacher", key=(app.DATA/"teacher-recovery.txt").read_text(), password=pw)
+                teacher("/recover", role="teacher", key=(app.DATA/"teacher-recovery.txt").read_text(), password=code)
                 day = dict(uid=1, day="2026-12-12")
                 for user in (teacher,student):
+                    self.assertIn(app.FEEDBACK,user("/profile").split("<main>")[1])
                     for page,tab in [("/","home"),("/profile","profile"),("/contacts","contacts")]:
                         html=user(page)
                         self.assertIn(f'data-active="{tab}"',html)
@@ -112,7 +121,7 @@ class ClassroomTest(unittest.TestCase):
                 student("/extra", **day, note="加练", url="")
                 student("/migrate", num="B01", password=pw)
                 student("/logout", submit=1)
-                view = student("/recover", num="B01", key=recovery, password="new-password")
+                view = student("/recover", num="B01", key=recovery, password="x"*129)
                 self.assertIn("B01", view)
                 self.assertIn("已练两遍", student("/?day=2026-12-12&panel=checkin"))
                 self.assertNotIn("已练两遍", student("/?day=2026-12-13&panel=checkin"))
@@ -163,24 +172,38 @@ class ClassroomTest(unittest.TestCase):
                 peer("/request",owner=1)
                 student("/grant",viewer=2,decision="yes",duration="1")
                 other_teacher=client()
-                other_teacher("/login",role="teacher",password=pw)
-                new_code="test-new-code"
+                other_teacher("/login",role="teacher",password=code)
+                new_code="4321"
                 for who,old in [(student,pw),(teacher,"incorrect")]:
                     with self.assertRaises(urllib.error.HTTPError):
                         who("/change-code",current=old,password=new_code,confirm=new_code)
-                teacher("/change-code",current=pw,password=new_code,confirm=new_code)
+                teacher("/change-code",current=code,password=new_code,confirm=new_code)
                 self.assertNotIn("教师工作台",other_teacher("/"))
                 with self.assertRaises(urllib.error.HTTPError):
-                    other_teacher("/login",role="teacher",password=pw)
+                    other_teacher("/login",role="teacher",password=code)
                 other_teacher("/login",role="teacher",password=new_code)
                 self.assertIn("测试甲甲",other_teacher("/contacts"))
                 self.assertIn("句尾稳定",other_teacher("/?uid=1&day=2026-12-12&panel=review"))
                 self.assertIn("已练两遍",other_teacher("/?uid=1&day=2026-12-12&panel=practice"))
                 self.assertIn("句尾稳定",peer("/?uid=1&day=2026-12-12&panel=review"))
-                teacher("/recover",role="teacher",key=(app.DATA/"teacher-recovery.txt").read_text(),password="reset-code")
+                teacher("/recover",role="teacher",key=(app.DATA/"teacher-recovery.txt").read_text(),password="0000")
                 self.assertIn("已练两遍",teacher("/?uid=1&day=2026-12-12&panel=practice"))
                 student("/grant", viewer=2, decision="no")
                 with self.assertRaises(urllib.error.HTTPError): peer("/?uid=1")
+                from preview.adapter import demo_students, render
+                with closing(app.sqlite3.connect(app.DB)) as db:
+                    demo=demo_students(db)
+                    db.execute("update users set pass=? where id=?",(app.digest("1234"),demo["001"]))
+                    db.commit()
+                for num in demo:
+                    for password,status in [("1234",400),("12345678",200)]:
+                        result=app.json.loads(render("/login","POST",f"num={num}&password={password}",""))
+                        self.assertEqual(result["status"],status)
+                    self.assertTrue(result["session"])
+                preview=(app.ROOT/"preview/index.html").read_text("utf8")
+                self.assertIn(app.FEEDBACK,preview)
+                self.assertEqual(preview.count('pattern="[0-9]{4}"'),3)
+                self.assertEqual(preview.count('minlength="8"'),3)
             finally:
                 server.shutdown()
                 server.server_close()

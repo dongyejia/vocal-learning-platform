@@ -320,6 +320,7 @@ document.addEventListener("click",event=>{
     brand.href = prefix + "/home";
     back.hidden = Boolean(primary || cover);
     libraryLink.hidden = !cover;
+    document.querySelector("header .feedback-link").hidden = Boolean(dock || chat);
     accountLabel.textContent = primary ? (account === "0" ? "教师工作台" : "学生空间") : "";
     accountLabel.hidden = !primary;
     let parent = old?.getAttribute("href").replace(/^#/, "") || "/";

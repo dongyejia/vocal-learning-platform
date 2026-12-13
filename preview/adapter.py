@@ -1,6 +1,7 @@
 """Adapt the classroom HTTP handler to an isolated, browser-local preview."""
 import io
-from urllib.parse import parse_qs
+from contextlib import closing
+from urllib.parse import parse_qs, urlencode
 
 import app
 
@@ -50,26 +51,25 @@ def render(path, method, fields, session):
     if method == "POST" and (path=="/change-code" or
                              (path=="/login" and teacher and values.get("password")==["1234"])):
         # Existing demo sessions can predate the stored teacher credential.
-        with app.sqlite3.connect(app.DB) as db:
+        with closing(app.sqlite3.connect(app.DB)) as db, db:
             if db.execute("select 1 from users where id=0 and pass is null").fetchone():
                 db.execute("update users set pass=? where id=0 and pass is null",(app.digest("1234"),))
     if method == "POST" and path == "/login":
         number = values.get("num", [""])[0]
-        if values.get("password") == ["1234"] and not teacher and number in ("001", "002"):
-            with app.sqlite3.connect(app.DB) as db:
+        if values.get("password") == ["12345678"] and not teacher and number in ("001", "002"):
+            with closing(app.sqlite3.connect(app.DB)) as db, db:
                 uid = demo_students(db)[number]
-                db.execute("update users set pass=? where id=? and pass is null",(app.digest("1234"),uid))
-                session = app.secrets.token_urlsafe(32)
-                db.execute("insert into sessions values(?,?,unixepoch()+43200)", (session, uid))
-            path = "/"
-            method, fields = "GET", ""
+                actual, stored = db.execute("select num,pass from users where id=?",(uid,)).fetchone()
+                if not stored or app.verify("1234",stored):
+                    db.execute("update users set pass=? where id=?",(app.digest("12345678"),uid))
+                fields = urlencode({"num":actual,"password":"12345678"})
     for _ in range(4):
         request = PreviewRequest(path, fields, session)
         request.handle_page(method == "POST")
         if request.status != 303:
             return app.json.dumps({"status": request.status, "html": request.wfile.getvalue().decode(), "session": session, "path": path})
         if teacher and path in ("/login","/recover"):
-            with app.sqlite3.connect(app.DB) as db:
+            with closing(app.sqlite3.connect(app.DB)) as db, db:
                 demo_students(db)
         cookie = request.response_headers.get("Set-Cookie")
         if cookie:

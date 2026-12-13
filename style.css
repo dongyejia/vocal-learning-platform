@@ -177,6 +177,10 @@ header .library-link:not([hidden]) {
   display:inline-flex;align-items:center;min-height:44px;
   font-size:16px;color:var(--ink);font-weight:600;text-decoration:none;
 }
+header .library-link { margin-left:auto }
+.feedback-link { display:inline-flex;align-items:center;min-height:44px;color:var(--accent);font-size:15px;font-weight:600;text-decoration:none }
+header .feedback-link { margin-left:16px }
+.profile .feedback-link { display:flex;margin:12px 0 }
 header .library-link:not([hidden]) { font-size:15px;color:var(--accent);cursor:pointer }
 .avatar[data-tone] {
   color:#fff;font-weight:650;

@@ -26,7 +26,7 @@ function loginHelp(role) {
     if (role === "student") login.elements.num.value = "001";
     let defaultCode = true;
     try { defaultCode = role !== "teacher" || !localStorage.getItem("teacher-code-set"); } catch {}
-    if (defaultCode) login.elements.password.value = "1234";
+    if (defaultCode) login.elements.password.value = role === "student" ? "12345678" : "1234";
     login.querySelector("button").textContent = "登录体验";
   }
   const box=document.createElement("details");
@@ -35,7 +35,7 @@ function loginHelp(role) {
   summary.textContent="在线预览使用说明";
   const info=document.createElement("p");
   info.textContent="请使用测试资料。账号和记录保存在此浏览器。";
-  if(role==="student") info.textContent+=" 切换学号 001 和 002 可体验双方授权，密码均为 1234。";
+  if(role==="student") info.textContent+=" 切换学号 001 和 002 可体验双方授权，密码均为 12345678。";
   box.append(summary,info);
   if(role==="teacher"){
     const button=document.createElement("button");
@@ -76,7 +76,7 @@ async function loadRuntime() {
   if(typeof WebAssembly==="undefined") throw Error("当前浏览器不支持运行组件，请用系统浏览器打开。");
   stage="正在下载预览组件";
   const [{loadPyodide}, app, adapter] = await Promise.all([
-    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=roster-1"), source("./adapter.py?v=roster-1")
+    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=credentials-1"), source("./adapter.py?v=credentials-1")
   ]);
   const py = await loadPyodide({indexURL: runtimeURL});
   stage="正在加载数据库组件";

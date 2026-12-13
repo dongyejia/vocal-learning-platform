@@ -82,6 +82,13 @@ def setup():
 def e(x):
     return escape(str(x), quote=True)
 
+FEEDBACK = '<a class="feedback-link" href="https://my.feishu.cn/wiki/Kfiqws7Vwi8DeskB0noctp83ncd?from=from_copylink" target="_blank" rel="noopener noreferrer">问题反馈 ↗</a>'
+
+def credential(label,teacher=False,name="password"):
+    rules = 'inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4"' if teacher else 'minlength="8"'
+    hint = "4 位数字" if teacher else "至少 8 个字符"
+    return f'<label>{label}（{hint}）<input name="{name}" type="password" {rules} required></label>'
+
 def field(label,name,typ="text",val="",required=True):
     return f'<label>{e(label)}<input name="{name}" type="{typ}" value="{e(val)}" {"required" if required else ""}></label>'
 
@@ -179,7 +186,7 @@ def lesson_calendar(target, day, panel, month, marked):
 
 class Page(BaseHTTPRequestHandler):
     def html(self,body,status=200):
-        data=('''<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>声乐课 · 学习手记</title><link rel=stylesheet href="/style.css"><script defer src="/lesson-ui.js"></script><header><a href="/"><i class="mark" aria-hidden="true"></i>声乐课</a><a class="library-link" role="link" tabindex="0">知识库</a></header><main>'''+body+'</main></html>').encode()
+        data=('''<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>声乐课 · 学习手记</title><link rel=stylesheet href="/style.css"><script defer src="/lesson-ui.js"></script><header><a href="/"><i class="mark" aria-hidden="true"></i>声乐课</a><a class="library-link" role="link" tabindex="0">知识库</a>'''+FEEDBACK+'''</header><main>'''+body+'</main></html>').encode()
         self.send_response(status)
         self.send_header("Content-Type","text/html; charset=utf-8")
         self.send_header("Cache-Control","no-store")
@@ -229,8 +236,11 @@ class Page(BaseHTTPRequestHandler):
     def change(self,d,user,act,p,token):
         num=p.get("num","").strip()
         pw=p.get("password","")
-        if act in ("register","recover","change-code"):
-            check(8<=len(pw)<=128,"密码或授权码须为 8–128 个字符")
+        teacher=act=="change-code" or (act in ("login","recover") and p.get("role")=="teacher")
+        if teacher:
+            check(re.fullmatch(r"[0-9]{4}",pw),"教师授权码须为 4 位数字")
+        elif act in ("register","login","recover","migrate"):
+            check(len(pw)>=8,"学生密码至少需要 8 个字符")
         if act=="register":
             check(num and len(num)<=40 and p["name"].strip(),"请填写姓名和学号")
             recovery=secrets.token_urlsafe(16)
@@ -238,7 +248,6 @@ class Page(BaseHTTPRequestHandler):
             d.commit()
             return self.html(card("保存你的找回码",f'<p>忘记密码时使用，请单独保存。</p><code>{recovery}</code><p><a href="/student">去登录</a></p>'))
         if act in ("login","recover","change-code"):
-            teacher=act=="change-code" or p.get("role")=="teacher"
             # Serialize credential verification and session creation with code changes.
             d.execute("begin immediate")
             target=d.execute("select * from users where id=0" if teacher else "select * from users where num=?",() if teacher else (num,)).fetchone()
@@ -495,16 +504,16 @@ class Page(BaseHTTPRequestHandler):
             body+=form("avatar","","恢复姓名头像",{"image":""})
         body+=form("profile",field("姓名","name",val=user["name"]),"保存姓名")
         if uid:
-            change=field("新学号","num")+field("当前密码","password","password")
+            change=field("新学号","num")+credential("当前密码")
             body+=details("账号迁移 · 更换学号",'<p>用新学号登录，保留原有学习记录和授权关系。新学号须未注册。</p>'+form("migrate",change,"确认迁移"))
             body+=f'<small>当前学号　{e(user["num"])}</small>'
         else:
-            fields=(field("当前授权码","current","password")+
-                    field("新授权码（8–128 个字符）","password","password")+
-                    field("确认新授权码","confirm","password"))
+            fields=(credential("当前授权码",True,"current")+
+                    credential("新授权码",True)+
+                    credential("确认新授权码",True,"confirm"))
             body+=details("更换教师授权码","<p>保留全部课堂记录，其他设备需使用新授权码登录。</p>"+
                           form("change-code",fields,"确认更换"))
-        body+=form("logout","","退出登录")
+        body+=FEEDBACK+form("logout","","退出登录")
         self.html(body+'</section>'+mobile_nav(d,uid,"profile"))
 
     def contacts(self,d,uid,q):
@@ -646,12 +655,12 @@ class Page(BaseHTTPRequestHandler):
             ident="" if teacher else field("学号","num")
             label="授权码" if teacher else "密码"
             role={"role":"teacher" if teacher else "student"}
-            body=form("login",ident+field(label,"password","password"),"登录",role)
+            body=form("login",ident+credential(label,teacher),"登录",role)
             if teacher:
                 mode=q.get("mode","login")
                 title={"setup":"首次设置授权码","recover":"找回授权码"}.get(mode,"教师登录")
                 if mode in ("setup","recover"):
-                    body=form("recover",field("教师恢复码","key","password")+field("新授权码（至少 8 位）","password","password"),"设置并登录" if mode=="setup" else "重置并登录",{**role,"intent":mode})+'<a class="auth-help" href="/teacher">返回登录</a>'
+                    body=form("recover",field("教师恢复码","key","password")+credential("新授权码",True),"设置并登录" if mode=="setup" else "重置并登录",{**role,"intent":mode})+'<a class="auth-help" href="/teacher">返回登录</a>'
                 else:
                     body=body.replace("<button>登录",'<a class="auth-help" href="/teacher?mode=recover">忘记授权码？</a><button>登录')
                     body+='<a class="auth-help" href="/teacher?mode=setup">首次使用 · 设置授权码</a>'
@@ -659,14 +668,14 @@ class Page(BaseHTTPRequestHandler):
                 mode=q.get("mode","login")
                 title={"register":"学生注册","recover":"找回密码"}.get(mode,"学生登录")
                 if mode=="recover":
-                    body=form("recover",ident+field("注册时保存的找回码","key","password")+field("新密码（至少 8 位）","password","password"),"重置并登录",role)+'<a class="auth-help" href="/student">返回登录</a>'
+                    body=form("recover",ident+field("注册时保存的找回码","key","password")+credential("新密码"),"重置并登录",role)+'<a class="auth-help" href="/student">返回登录</a>'
                 else:
                     tabs='<nav class="auth-tabs" aria-label="学生账号">'
                     for key,text,url in [("login","登录","/student"),("register","注册","/student?mode=register")]:
                         current=' aria-current="page"' if mode==key else ""
                         tabs+=f'<a href="{url}"{current}>{text}</a>'
                     if mode=="register":
-                        body=form("register",ident+field("姓名","name")+field("自设密码（至少 8 位）","password","password"),"注册")
+                        body=form("register",ident+field("姓名","name")+credential("自设密码"),"注册")
                     else:
                         body=body.replace('<button>登录', '<a class="auth-help" href="/student?mode=recover">忘记密码？</a><button>登录')
                     body=tabs+"</nav>"+body
