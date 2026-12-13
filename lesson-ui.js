@@ -1,3 +1,13 @@
+function dismissSheet(sheet) {
+  if (!sheet.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    sheet.close();
+    return;
+  }
+  const exit = sheet.animate([{transform:"translateY(0)"}, {transform:"translateY(100%)"}],
+    {duration:210, easing:"cubic-bezier(.4,0,1,1)"});
+  exit.onfinish = () => sheet.close();
+}
+
 /* One working copy per sheet. Only changed labels are sent on save. */
 document.addEventListener("click", event => {
   const trigger=event.target.closest("[data-picker]");
@@ -39,7 +49,7 @@ document.addEventListener("click", event => {
   find("[data-plus]").onclick=()=>{fresh.hidden=!fresh.hidden;if(!fresh.hidden){fresh.querySelector("input").value=find("[type=search]").value;fresh.querySelector("input").focus()}};
   fresh.onsubmit=e=>{e.preventDefault();e.stopPropagation();const name=fresh.querySelector("input").value.trim();if(!name)return;if(!tags.includes(name))tags.push(name);if(!draft.has(name))draft.set(name,[null,""]);fresh.hidden=true;find("[type=search]").value="";paint()};
   find("[type=search]").oninput=chips;
-  find("[data-close]").onclick=()=>sheet.close();
+  find("[data-close]").onclick=()=>dismissSheet(sheet);
   sheet.onclose=()=>{sheet.remove();trigger.focus()};
   find(".sheet-save").addEventListener("submit",e=>{
     const changes=[];
@@ -111,40 +121,115 @@ document.addEventListener("click",event=>{
   find("[data-new]").onclick=()=>{custom.hidden=false;input.focus()};
   function create(){if(!input.value.trim())return;add(input.value.trim(),"",true);input.value="";custom.hidden=true;entries.at(-1).note.focus()}
   custom.querySelector("button").onclick=create;input.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();create()}};
-  find("[data-cancel]").onclick=()=>sheet.close();sheet.onclose=()=>{sheet.remove();trigger.focus()};
+  find("[data-cancel]").onclick=()=>dismissSheet(sheet);sheet.onclose=()=>{sheet.remove();trigger.focus()};
   form.onsubmit=()=>{if(location.pathname.includes("/preview/"))queueMicrotask(()=>sheet.close())};
   sheet.showModal();
 });
-/* Schedule each editorial beat once; no continuous scroll callback. */
-(()=>{
- const reduce=matchMedia("(prefers-reduced-motion: reduce)");
- const main=document.querySelector("main");
- if(!main)return;
- let observer;
- function setup(){
-   observer?.disconnect();
-   for(const section of main.querySelectorAll(".cards > section")){
-     if(section.querySelector(".module-word"))continue;
-     const word=document.createElement("span");word.className="module-word";word.lang="en";word.setAttribute("aria-hidden","true");
-     word.textContent=section.querySelector("h2")?.textContent==="评价体系"?"Review.":"Practice.";
-     section.prepend(word);
-   }
-   if(reduce.matches || !("IntersectionObserver" in window))return;
-   observer=new IntersectionObserver(entries=>{for(const entry of entries){
-     if(!entry.isIntersecting)continue;
-     observer.unobserve(entry.target);
-     const head=entry.target.querySelector(".module-word,h2");
-     head?.animate([{clipPath:"inset(0 0 100%)",transform:"translateY(36px) scaleY(.72)"},{clipPath:"inset(0)",transform:"none"}],{duration:1350,easing:"cubic-bezier(.16,1,.3,1)"});
-     [...entry.target.children].filter(el=>el!==head).slice(0,12).forEach((el,i)=>el.animate([{transform:"translateY(25px)",clipPath:"inset(0 0 92%)"},{transform:"none",clipPath:"inset(0)"}],{duration:1000,delay:160+i*85,easing:"cubic-bezier(.16,1,.3,1)",fill:"backwards"}));
-   }},{threshold:0});
-   main.querySelectorAll(".chapter,.cards > section").forEach(s=>observer.observe(s));
- }
- setup();new MutationObserver(setup).observe(main,{childList:true});
- document.addEventListener("submit",event=>{
-   if(event.target.getAttribute("action")!=="/ai")return;
-   const log=document.querySelector(".conversation");
-   const msg=document.createElement("p");msg.className="bubble user";msg.textContent=event.target.elements.question.value.trim()||event.target.elements.mode.value;
-   const wait=document.createElement("small");wait.setAttribute("role","status");wait.textContent="助教正在回复…";
-   log?.append(msg,wait);
- });
+/* A preview navigation replaces main's children. The server renders the same markup. */
+(() => {
+  const main = document.querySelector("main");
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const easing = "cubic-bezier(.16,1,.3,1)";
+  let observer;
+  let previous = "";
+  let previousPanel;
+
+  function enter(element, from, duration = 420, delay = 0) {
+    if (!element?.animate || reduced.matches) return;
+    element.animate([from, { transform:"none", clipPath:"inset(0)" }],
+      { duration, delay, easing, fill:"backwards" });
+  }
+
+  function revealRows(elements, start = 0) {
+    [...elements].slice(0, 7).forEach((element, index) => {
+      enter(element, { transform:"translateY(16px)", clipPath:"inset(0 0 75%)" },
+        400, start + index * 48);
+    });
+  }
+
+  function chapters() {
+    if (!("IntersectionObserver" in window) || reduced.matches) return;
+    observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer.unobserve(entry.target);
+        enter(entry.target.querySelector("h2"), {
+          clipPath:"inset(0 0 100%)", transform:"translateY(54px) scaleY(.7)"
+        }, 1300);
+        entry.target.querySelectorAll(".chapter-card").forEach((card, i) => {
+          enter(card, { transform:"translateY(36px)", clipPath:"inset(0 0 100%)" },
+            950, 280 + i * 140);
+        });
+      }
+    });
+    main.querySelectorAll(".chapter").forEach(section => observer.observe(section));
+  }
+
+  function lesson(section) {
+    const review = section.querySelector("h2").textContent === "评价体系";
+    section.dataset.panel = review ? "review" : "practice";
+    const word = document.createElement("span");
+    word.className = "module-word";
+    word.lang = "en";
+    word.setAttribute("aria-hidden", "true");
+    word.textContent = review ? "Review." : "Practice.";
+    section.prepend(word);
+    const active = main.querySelector(".lesson-nav [aria-current]");
+    if (previous === "space" && active && previousPanel !== section.dataset.panel) {
+      enter(active, {transform:review ? "translateX(100%)" : "translateX(-100%)"}, 340);
+    }
+    previousPanel = section.dataset.panel;
+    enter(word, {transform:"translateY(20px) scaleY(.76)", clipPath:"inset(0 0 100%)"}, 520);
+    revealRows(section.querySelectorAll(":scope > :not(.module-word)"), 65);
+    enter(section.querySelector("progress"), {clipPath:"inset(0 100% 0 0)"}, 580);
+  }
+
+  function render() {
+    observer?.disconnect();
+    const section = main.querySelector(".cards > section");
+    if (main.querySelector(".cover")) {
+      chapters();
+      previous = "home";
+    } else if (main.querySelector(".chat")) {
+      if (previous !== "chat") {
+        enter(main.querySelector(".chat-bar"), {transform:"translateX(24px)"});
+        enter(main.querySelector(".chat-welcome"), {transform:"translateY(30px) scale(.95)"}, 550);
+        enter(main.querySelector(".composer"), {transform:"translateY(48px)"}, 400);
+      }
+      const last = main.querySelector(".reply:last-child");
+      if (last) {
+        last.scrollIntoView({block:"start"});
+        enter(last, {transform:"translateY(14px)", clipPath:"inset(0 0 90%)"}, 440);
+      }
+      previous = "chat";
+    } else if (main.querySelector(".top")) {
+      if (previous !== "space") {
+        revealRows(main.querySelectorAll(":scope > .top, :scope > h1, :scope > .calendar, .lesson-nav"));
+      }
+      if (section && !section.querySelector(".module-word")) lesson(section);
+      previous = "space";
+    } else {
+      enter(main.querySelector("section"), {transform:"translateX(24px)", clipPath:"inset(0 0 0 12%)"});
+      revealRows(main.querySelectorAll("section > form > :not([type=hidden])"), 70);
+      previous = "entry";
+    }
+  }
+
+  render();
+  new MutationObserver(render).observe(main, {childList:true});
+  document.addEventListener("submit", event => {
+    const form = event.target;
+    if (form.getAttribute("action") !== "/ai") return;
+    const log = main.querySelector(".conversation");
+    if (!log || log.querySelector(".waiting")) return;
+    const msg = document.createElement("p");
+    msg.className = "bubble user pending";
+    msg.textContent = form.elements.question.value.trim() || form.elements.mode.value;
+    const wait = document.createElement("small");
+    wait.className = "waiting";
+    wait.setAttribute("role","status");
+    wait.textContent = "助教正在回复…";
+    log.append(msg, wait);
+    wait.scrollIntoView({block:"center"});
+  });
 })();

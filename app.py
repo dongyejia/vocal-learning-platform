@@ -421,7 +421,7 @@ class Page(BaseHTTPRequestHandler):
         profile=details(avatar(user["name"],image[0] if image else None)+'<span>我的头像</span>',
                         '<form method="post" action="/avatar" data-avatar>'+change_avatar+'<button disabled>保存头像</button></form>'+
                         (form("avatar","","恢复姓名头像",{"image":""}) if image else ""))
-        body='<div class="top"><strong>'+("教师工作台" if teacher else "学生空间")+'</strong>'+f'<a class="assistant-link" href="{e(assistant_url)}">AI 助教</a>'+menu+'</div>'+profile
+        body='<div class="top"><strong>'+("教师工作台" if teacher else "学生空间")+'</strong>'+f'<a class="assistant-link" href="{e(assistant_url)}">AI 助教</a>'+menu+'</div>'
         if teacher:
             body+=details("学生名册 · "+str(len(people))+" 人",''.join(f'<p><a href="/?uid={s[0]}">{avatar(s[2],s[3])} {e(s[2])}　{e(s[1])}</a></p>' for s in people) or '<p>学生注册后会出现在这里。</p>')
         if target:
@@ -460,7 +460,9 @@ class Page(BaseHTTPRequestHandler):
             if panel=="practice":
                 done=[t for t in tasks if t["submitted"] is not None]
                 pending=[t for t in tasks if t["submitted"] is None]
-                work=f'<p class="progress">已打卡 {len(done)} / {len(tasks)}</p>' if tasks else '<p>当天还没有布置练习。</p>'
+                work=(f'<p class="progress">已打卡 {len(done)} / {len(tasks)}'
+                      f'<progress aria-label="打卡进度" value="{len(done)}" max="{len(tasks)}"></progress></p>'
+                      if tasks else '<p>当天还没有布置练习。</p>')
                 if teacher:
                     previous=d.execute("""select kind,title from tasks where uid=? and day=(
                         select max(day) from tasks where uid=? and day<?) order by id""",(target,target,day)).fetchall()
@@ -491,6 +493,7 @@ class Page(BaseHTTPRequestHandler):
             body+='</div>'
         docs=d.execute("select title,url from docs order by id desc")
         body+=details("课程资料",''.join(f'<p>{e(t)}{media(u)}</p>' for t,u in docs) or '<p>教师尚未收录资料。</p>')
+        body+=profile
         if uid:
             account=form("migrate",field("新学号","num")+field("当前密码","password","password"),"变更登录学号")
             body+=details("升学迁移 · 保留个人记录",account)

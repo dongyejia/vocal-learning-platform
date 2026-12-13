@@ -73,7 +73,7 @@ async function loadRuntime() {
   if(typeof WebAssembly==="undefined") throw Error("当前浏览器不支持运行组件，请用系统浏览器打开。");
   stage="正在下载预览组件";
   const [{loadPyodide}, app, adapter] = await Promise.all([
-    import(runtimeURL + "pyodide.mjs"), source("../app.py"), source("./adapter.py")
+    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=resonance-2"), source("./adapter.py")
   ]);
   const py = await loadPyodide({indexURL: runtimeURL});
   stage="正在加载数据库组件";
@@ -105,6 +105,9 @@ function here() {
 }
 async function visit(path, method="GET", fields="") {
   if(busy && method==="POST")return;
+  const keepPlace = main.querySelector(".lesson-nav") &&
+    (path.startsWith("/?") || ["/complete-task","/log","/extra","/assign-practice","/mark-lesson"].includes(path));
+  const previousY = window.scrollY;
   const id = ++revision;
   if(method==="GET" && !currentSession && showEntry(path)){
     notice.hidden=true;window.scrollTo(0,0);return;
@@ -138,10 +141,10 @@ async function visit(path, method="GET", fields="") {
       history.replaceState(null,"","#"+result.path);
       notice.hidden=persistent;
       if(!persistent) notice.textContent="临时预览：当前浏览器限制本机存储，关闭页面后记录会清空。";
-      const latest = main.querySelector(".reply:last-child");
-      if (latest) latest.scrollIntoView({block:"start"}); else window.scrollTo(0,0);
+      window.scrollTo(0, keepPlace && main.querySelector(".lesson-nav") ? previousY : 0);
     });
   } catch(error) {
+    main.querySelectorAll(".pending,.waiting").forEach(node=>node.remove());
     console.error(error);
     if(id===revision) notice.textContent=(navigator.onLine===false?"网络已断开。":stage+"失败。")+"请使用系统浏览器或恢复网络后再提交。";
   } finally {
