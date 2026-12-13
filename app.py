@@ -22,6 +22,24 @@ DATA.mkdir(exist_ok=True)
 DB = DATA / "class.sqlite"
 DIMS = "气息支持 腔体打开 咬字发音（辅音、元音） 高音发声技术 换声点发声技术 作品风格处理 歌词内容理解表达 舞台表现及表达".split()
 STATES = ("未完成", "完成", "执行不到位")
+BEIJING = dt.timezone(dt.timedelta(hours=8))
+
+def grant_deadline(fields):
+    today = dt.datetime.now(BEIJING).date()
+    duration = fields.get("duration", "7")
+    if duration == "custom":
+        last = dt.date.fromisoformat(fields.get("until", ""))
+        check(today <= last < dt.date.max, "截止日期不能早于今天，请重新选择")
+    else:
+        check(duration in ("1", "7", "30"), "请重新选择授权期限")
+        last = today + dt.timedelta(days=int(duration)-1)
+    return int(dt.datetime.combine(last+dt.timedelta(days=1), dt.time(), BEIJING).timestamp())
+
+def expiry_label(expires):
+    if expires is None:
+        return "长期有效"
+    return dt.datetime.fromtimestamp(expires-1, BEIJING).strftime("有效至 %Y-%m-%d")
+
 TYPES = "练声 无声练习 读谱视唱 歌词朗诵 打节奏读词 台词正音训练（朗诵） 其他".split()
 def digest(value, salt=None):
     salt = salt or secrets.token_hex(16)
@@ -50,6 +68,8 @@ def setup():
         """)
         d.execute("create table if not exists avatars(uid integer primary key,image text not null)")
         d.execute("create table if not exists rating_tags(name text primary key)")
+        if "expires" not in {r[1] for r in d.execute("pragma table_info(grants)")}:
+            d.execute("alter table grants add column expires integer")
         if "status" not in {r[1] for r in d.execute("pragma table_info(ratings)")}:
             d.execute("alter table ratings add column status text")
         if not d.execute("select 1 from users where id=0").fetchone():
@@ -89,6 +109,12 @@ def avatar(name,image):
     content=f'<img src="data:image/jpeg;base64,{e(image)}" alt="">' if image else e(name.strip()[-2:])
     return f'<span class="avatar" aria-hidden="true">{content}</span>'
 
+def contact_line(person,status):
+    photo=avatar(person["name"],person["image"])
+    number=person["num"]
+    suffix=f' · 尾号 {e(number[-3:])}' if len(number)>3 else ""
+    return f'<div class="contact-line">{photo}<strong>{e(person["name"])}</strong><small>{e(status)}{suffix}</small></div>'
+
 def lesson_calendar(target, day, panel, month, marked):
     selected=dt.date.fromisoformat(day)
     first=dt.date.fromisoformat(month+"-01") if month else selected.replace(day=1)
@@ -109,7 +135,7 @@ def lesson_calendar(target, day, panel, month, marked):
 
 class Page(BaseHTTPRequestHandler):
     def html(self,body,status=200):
-        data=('''<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>声乐课 · 学习手记</title><link rel=stylesheet href="/style.css"><script defer src="/lesson-ui.js"></script><header><a href="/"><i class="mark" aria-hidden="true"></i>声乐课</a><span>学习手记</span></header><main>'''+body+'</main></html>').encode()
+        data=('''<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>声乐课 · 学习手记</title><link rel=stylesheet href="/style.css"><script defer src="/lesson-ui.js"></script><header><a href="/"><i class="mark" aria-hidden="true"></i>声乐课</a><a class="library-link" href="/library">课程资料</a></header><main>'''+body+'</main></html>').encode()
         self.send_response(status)
         self.send_header("Content-Type","text/html; charset=utf-8")
         self.send_header("Cache-Control","no-store")
@@ -180,11 +206,15 @@ class Page(BaseHTTPRequestHandler):
             key=secrets.token_urlsafe(32)
             d.execute("insert into sessions values(?,?,unixepoch()+43200)",(key,target["id"]))
             d.commit()
-            return self.go("/",key)
+            return self.go("/library" if p.get("next")=="library" else "/",key)
         check(user is not None,"请先登录")
         uid=user["id"]
         if act=="logout":
             d.execute("delete from sessions where token=?",(token,))
+        elif act=="profile":
+            name=p.get("name","").strip()
+            check(0<len(name)<=40,"姓名须为 1 至 40 个字符")
+            d.execute("update users set name=? where id=?",(name,uid))
         elif act=="avatar":
             image=p.get("image","")
             if image:
@@ -196,13 +226,24 @@ class Page(BaseHTTPRequestHandler):
             check(uid and verify(pw,user["pass"]) and num and len(num)<=40,"请核对密码及新学号")
             d.execute("update users set num=? where id=?",(num,uid))
         elif act=="request":
-            owner=d.execute("select id from users where num=?",(num,)).fetchone()
-            check(uid and owner and owner[0]!=uid,"请核对目标学生学号")
-            d.execute("insert or ignore into grants values(?,?,'pending')",(owner[0],uid))
+            owner=(d.execute("select id from users where id=?",(p["owner"],)) if "owner" in p
+                   else d.execute("select id from users where num=?",(num,))).fetchone()
+            check(uid and owner and owner[0] not in (0,uid),"请选择其他同学")
+            d.execute("""insert into grants(owner,viewer,state) values(?,?,'pending')
+                         on conflict(owner,viewer) do update set state='pending',expires=null
+                         where state='allowed' and expires<=unixepoch()""",(owner[0],uid))
+        elif act=="withdraw":
+            d.execute("delete from grants where viewer=? and owner=? and state='pending'",(uid,p["owner"]))
         elif act=="grant":
-            if p["decision"]=="yes":
-                d.execute("update grants set state='allowed' where owner=? and viewer=?",(uid,p["viewer"]))
-            else: d.execute("delete from grants where owner=? and viewer=?",(uid,p["viewer"]))
+            check(uid and p["decision"] in ("yes","no","edit"),"无效的授权操作")
+            if p["decision"]=="no":
+                d.execute("delete from grants where owner=? and viewer=?",(uid,p["viewer"]))
+            else:
+                state="pending" if p["decision"]=="yes" else "allowed"
+                changed=d.execute("""update grants set state='allowed',expires=?
+                    where owner=? and viewer=? and state=? and (expires is null or expires>unixepoch())""",
+                    (grant_deadline(p),uid,p["viewer"],state))
+                check(changed.rowcount,"这条申请或授权已失效，请刷新通讯录")
         elif act in ("doc","ai"):
             target=int(p.get("uid",uid))
             day=dt.date.fromisoformat(p.get("day",dt.date.today().isoformat())).isoformat()
@@ -214,7 +255,7 @@ class Page(BaseHTTPRequestHandler):
             check(uid==0,"仅教师可维护资料")
             d.execute("insert into docs(title,body,url) values(?,?,?)",(p["title"],p["body"],safeurl(p["url"])))
             d.commit()
-            return self.go("/assistant?"+urlencode({"uid":target,"day":day}))
+            return self.go("/library")
         else:
             target=int(p.get("uid",uid))
             day=dt.date.fromisoformat(p["day"]).isoformat()
@@ -280,6 +321,12 @@ class Page(BaseHTTPRequestHandler):
             panel = {"mark-lesson":"review","task":"practice","rating":"review","remove-rating":"review","log":"practice","extra":"practice"}.get(act,"practice")
             return self.go("/?"+urlencode({"uid":target,"day":day,"panel":panel}))
         d.commit()
+        if act in ("profile","avatar","migrate"):
+            return self.go("/profile")
+        if act=="grant":
+            return self.go("/contacts?tab=access")
+        if act in ("request","withdraw"):
+            return self.go("/contacts")
         self.go("/")
 
     def assistant_page(self,d,uid,target,day,mode="课程问答",question="",answer="",error=""):
@@ -305,7 +352,6 @@ class Page(BaseHTTPRequestHandler):
         elif not os.environ.get("DEEPSEEK_API_KEY"): body+='<small>当前服务尚未连接 DeepSeek。</small>'
         docs=d.execute("select title,url from docs order by id desc")
         body+=details("课程知识库","".join(f'<p>{e(t)}{media(u)}</p>' for t,u in docs) or "<p>尚未收录资料。</p>")
-        if uid==0: body+=details("收录课程资料",form("doc",field("资料标题","title")+field("正文摘录","body")+field("飞书原文","url","url"),"保存资料",values))
         options="".join(f'<option {"selected" if m==mode else ""}>{e(m)}</option>' for m in modes)
         composer=f'<label>对话用途<select name="mode">{options}</select></label><textarea aria-label="消息" name="question" rows="2" maxlength="4000" placeholder="发消息或继续追问…">{e(question if error else "")}</textarea>'
         body+='<div class="composer">'+form("ai",composer,"发送 ↑",values)+'</div></div>'
@@ -357,7 +403,100 @@ class Page(BaseHTTPRequestHandler):
         d.execute("insert into chat_turns(owner,student,day,mode,question,answer) values(?,?,?,?,?,?)",(uid,target,day,mode,prompt,result))
         d.commit()
         return self.go("/assistant?"+urlencode({"uid":target,"day":day}))
+    def library(self,d,user):
+        body='<a href="/">‹ 返回首页</a><section class="library"><h1>课程资料</h1>'
+        if not user:
+            body+='<p>全体师生登录后均可查看。</p><nav class="roles"><a class="primary" href="/student?next=library">学生登录</a><a class="secondary" href="/teacher?next=library">教师登录</a></nav>'
+            return self.html(body+'</section>')
+        if user["id"]==0:
+            fields=field("资料标题","title")+field("正文摘录","body")+field("飞书原文","url","url")
+            body+=details("添加课程资料",form("doc",fields,"发布给全体师生"))
+        docs=d.execute("select title,body,url from docs order by id desc").fetchall()
+        if docs:
+            body+='<input type="search" data-filter placeholder="搜索课程资料" aria-label="搜索课程资料">'
+            for title,excerpt,url in docs:
+                body+=f'<article class="resource" data-entry><h3>{e(title)}</h3><p>{e(excerpt)}</p>{media(url)}</article>'
+            body+='<p data-empty hidden>没有匹配的资料。</p>'
+        else:
+            body+='<p>还没有发布课程资料。</p>'
+        self.html(body+'</section>')
+
+    def profile(self,d,user):
+        uid=user["id"]
+        photo=d.execute("select image from avatars where uid=?",(uid,)).fetchone()
+        body='<a href="/">‹ 返回学习空间</a><section class="profile"><h1>个人信息</h1>'
+        portrait=avatar(user["name"],photo[0] if photo else None)
+        body+=f'<form method="post" action="/avatar" data-avatar><label class="choose-photo">{portrait}更换头像<input type="file" accept="image/*" data-photo></label><span role="status"></span><input type="hidden" name="image"><button disabled>保存头像</button></form>'
+        if photo:
+            body+=form("avatar","","恢复姓名头像",{"image":""})
+        body+=form("profile",field("姓名","name",val=user["name"]),"保存姓名")
+        if uid:
+            change=field("新学号","num")+field("当前密码","password","password")
+            body+=details("账号迁移 · 更换学号",'<p>用新学号登录，保留原有学习记录和授权关系。新学号须未注册。</p>'+form("migrate",change,"确认迁移"))
+            body+=f'<small>当前学号　{e(user["num"])}</small>'
+        body+=form("logout","","退出登录")
+        self.html(body+'</section>')
+
+    def contacts(self,d,uid,q):
+        access=q.get("tab")=="access"
+        incoming=d.execute("""select u.id,u.name,u.num,a.image,g.state,g.expires
+            from grants g join users u on u.id=g.viewer left join avatars a on a.uid=u.id
+            where g.owner=? and (g.expires is null or g.expires>unixepoch())
+            order by g.state desc,u.name""",(uid,)).fetchall()
+        count=sum(row["state"]=="pending" for row in incoming)
+        body='<a href="/">‹ 我的主页</a><section class="directory"><h1>通讯录</h1><nav class="auth-tabs">'
+        for tab,title in [("all","同学"),("access",f"授权管理 · {count}" if count else "授权管理")]:
+            current=' aria-current="page"' if (tab=="access")==access else ""
+            body+=f'<a href="/contacts?tab={tab}"{current}>{title}</a>'
+        body+='</nav>'
+        if access:
+            body+='<p class="scope">同意后，对方可只读查看你所有日期的评价、练习和打卡附件。到期日按北京时间计算，当天结束后失效。</p>'
+            today=dt.datetime.now(BEIJING).date().isoformat()
+            for person in incoming:
+                pending=person["state"]=="pending"
+                status="申请查看我的主页" if pending else expiry_label(person["expires"])
+                body+='<article class="permission">'+contact_line(person,status)
+                duration=f'<label>查看期限<select name="duration"><option value="1">仅今天</option><option value="7" selected>7 天（含今天）</option><option value="30">30 天（含今天）</option><option value="custom">指定截止日期</option></select></label><label>截止日期<input type="date" min="{today}" name="until"></label>'
+                action=form("grant",duration,"同意查看" if pending else "保存期限",{"viewer":person["id"],"decision":"yes" if pending else "edit"})
+                body+=action if pending else details("修改期限",action)
+                body+=form("grant","","拒绝" if pending else "撤销授权",{"viewer":person["id"],"decision":"no"})+'</article>'
+            if not incoming:
+                body+='<p>暂无待处理的申请或生效中的授权。</p>'
+        else:
+            people=d.execute("""select u.id,u.name,u.num,a.image,g.state,g.expires,
+                g.expires<=unixepoch() as expired from users u left join avatars a on a.uid=u.id
+                left join grants g on g.owner=u.id and g.viewer=?
+                where u.id>0 and u.id<>? order by u.name,u.id""",(uid,uid)).fetchall()
+            if people:
+                body+='<input type="search" data-filter placeholder="搜索同学姓名" aria-label="搜索同学姓名">'
+            for person in people:
+                key=person["id"]
+                active=person["state"]=="allowed" and not person["expired"]
+                url=f"/?uid={key}" if active else f"/contact?uid={key}"
+                status=expiry_label(person["expires"]) if active else "需申请"
+                if person["expired"]: status="已到期"
+                if person["state"]=="pending": status="等待同意"
+                body+=f'<a class="person" href="{url}" data-entry>'+contact_line(person,status)+'</a>'
+            body+='<p data-empty hidden>没有找到这位同学。</p>' if people else '<p>还没有其他同学加入。</p>'
+        self.html(body+'</section>')
+
+    def contact(self,d,uid,target):
+        person=d.execute("""select u.id,u.name,u.num,a.image,g.state,g.expires,
+            g.expires<=unixepoch() as expired from users u left join avatars a on a.uid=u.id
+            left join grants g on g.owner=u.id and g.viewer=? where u.id=? and u.id>0""",(uid,target)).fetchone()
+        check(person and target!=uid,"请选择其他同学")
+        if person["state"]=="allowed" and not person["expired"]:
+            return self.go("/?"+urlencode({"uid":target}))
+        pending=person["state"]=="pending"
+        status="等待同意" if pending else ("授权已到期" if person["expired"] else "主页未开放")
+        body='<a href="/contacts">‹ 通讯录</a><section class="contact-card">'+contact_line(person,status)
+        body+='<p>对方同意后，你可以在授权期内查看课堂评价、练习和打卡附件。</p>'
+        body+=form("withdraw" if pending else "request","","撤回申请" if pending else "申请查看主页",{"owner":target})
+        self.html(body+'</section>')
+
     def view(self,d,user,path,q):
+        if path=="/library":
+            return self.library(d,user)
         if not user:
             if path not in ("/teacher","/student"):
                 return self.html("""
@@ -378,6 +517,8 @@ class Page(BaseHTTPRequestHandler):
             ident="" if teacher else field("学号","num")
             label="授权码" if teacher else "密码"
             role={"role":"teacher" if teacher else "student"}
+            if q.get("next")=="library":
+                role["next"]="library"
             body=form("login",ident+field(label,"password","password"),"登录",role)
             if teacher:
                 mode=q.get("mode","login")
@@ -405,9 +546,17 @@ class Page(BaseHTTPRequestHandler):
             return self.html('<a href="/">‹ 返回首页</a>'+card(title,body))
         uid=user["id"]
         teacher=uid==0
+        if path=="/profile":
+            return self.profile(d,user)
+        if path in ("/contacts","/contact"):
+            check(not teacher,"教师请从学生名册进入")
+            if path=="/contacts":
+                return self.contacts(d,uid,q)
+            return self.contact(d,uid,int(q["uid"]))
         people=d.execute("select id,num,name,image from users left join avatars on uid=id where id>0 order by name").fetchall() if teacher else []
         target=int(q.get("uid",people[0][0] if people else uid))
-        allowed=teacher or target==uid or d.execute("select 1 from grants where owner=? and viewer=? and state='allowed'",(target,uid)).fetchone()
+        allowed=teacher or target==uid or d.execute("""select expires from grants
+            where owner=? and viewer=? and state='allowed' and (expires is null or expires>unixepoch())""",(target,uid)).fetchone()
         check(allowed,"请先申请查看权限")
         day=dt.date.fromisoformat(q.get("day",dt.date.today().isoformat())).isoformat()
         ai_target=target if teacher else uid
@@ -415,20 +564,31 @@ class Page(BaseHTTPRequestHandler):
             check(teacher or uid==target,"无权使用该学生的学习记录")
             return self.assistant_page(d,uid,ai_target,day)
         assistant_url="/assistant?"+urlencode({"uid":ai_target,"day":day})
-        menu=form("logout","","退出登录")
         image=d.execute("select image from avatars where uid=?",(uid,)).fetchone()
-        change_avatar='<label>选择照片<input type="file" accept="image/*" data-photo></label><span role="status"></span><input type="hidden" name="image">'
-        profile=details(avatar(user["name"],image[0] if image else None)+'<span>我的头像</span>',
-                        '<form method="post" action="/avatar" data-avatar>'+change_avatar+'<button disabled>保存头像</button></form>'+
-                        (form("avatar","","恢复姓名头像",{"image":""}) if image else ""))
-        body='<div class="top"><strong>'+("教师工作台" if teacher else "学生空间")+'</strong>'+f'<a class="assistant-link" href="{e(assistant_url)}">AI 助教</a>'+menu+'</div>'
+        me=avatar(user["name"],image[0] if image else None)
+        profile_link=f'<a href="/profile" aria-label="编辑个人信息">{me}</a>'
+        body='<nav class="top">'
+        if teacher or uid!=target:
+            body+=profile_link
+        if not teacher:
+            pending=d.execute("select count(*) from grants where owner=? and state='pending'",(uid,)).fetchone()[0]
+            badge=f'<b class="badge">{pending}</b>' if pending else ""
+            body+=f'<a href="/contacts">通讯录{badge}</a>'
+        else:
+            body+='<strong>教师工作台</strong>'
+        body+=f'<a class="assistant-link" href="{e(assistant_url)}">AI 助教</a></nav>'
+        if not teacher and uid!=target:
+            body+=f'<small class="read-only">仅可查看 · {expiry_label(allowed["expires"])}</small>'
         if teacher:
             body+=details("学生名册 · "+str(len(people))+" 人",''.join(f'<p><a href="/?uid={s[0]}">{avatar(s[2],s[3])} {e(s[2])}　{e(s[1])}</a></p>' for s in people) or '<p>学生注册后会出现在这里。</p>')
         if target:
             person=d.execute("select * from users where id=?",(target,)).fetchone()
             check(person is not None,"找不到该学生")
             picture=d.execute("select image from avatars where uid=?",(target,)).fetchone()
-            body+=f'<h1>{avatar(person["name"],picture[0] if picture else None)} {e(person["name"])}的个人主页</h1><p>学号　{e(person["num"])}</p>'
+            portrait=profile_link if uid==target else avatar(person["name"],picture[0] if picture else None)
+            body+=f'<h1>{portrait} {e(person["name"])}的个人主页</h1>'
+            if teacher or uid==target:
+                body+=f'<p>学号　{e(person["num"])}</p>'
             panels={"review":"评价体系","practice":"课后练习"}
             panel=q.get("panel","review" if teacher else "practice")
             if panel not in panels: panel="practice"
@@ -491,20 +651,6 @@ class Page(BaseHTTPRequestHandler):
                     work+=details("其他 · 自主加练",content)
                 body+=card("课后练习",work)
             body+='</div>'
-        docs=d.execute("select title,url from docs order by id desc")
-        body+=details("课程资料",''.join(f'<p>{e(t)}{media(u)}</p>' for t,u in docs) or '<p>教师尚未收录资料。</p>')
-        body+=profile
-        if uid:
-            account=form("migrate",field("新学号","num")+field("当前密码","password","password"),"变更登录学号")
-            body+=details("升学迁移 · 保留个人记录",account)
-            sharing=form("request",field("对方学号","num"),"申请查看个人空间")
-            for s in d.execute("select u.name,u.id,g.state from grants g join users u on u.id=g.viewer where owner=?",(uid,)):
-                sharing+=f'<p>{e(s[0])} · '+("已获授权" if s[2]=="allowed" else "待处理")+'</p>'
-                if s[2]=="pending": sharing+=form("grant","","同意查看",{"viewer":s[1],"decision":"yes"})
-                sharing+=form("grant","","拒绝或撤回",{"viewer":s[1],"decision":"no"})
-            for s in d.execute("select u.name,u.id,g.state from grants g join users u on u.id=g.owner where viewer=?",(uid,)):
-                sharing+=f'<p><a href="/?uid={s[1]}">{e(s[0])}的空间</a></p>' if s[2]=="allowed" else f'<p>{e(s[0])} · 等待同意</p>'
-            body+=details("同学空间与查看授权",sharing)
         self.html(body)
 
 if __name__=="__main__":

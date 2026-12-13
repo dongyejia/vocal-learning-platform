@@ -1,5 +1,6 @@
 """使用独立临时库验证教师、学生、日期和学号迁移。"""
 import http.cookiejar
+from contextlib import closing
 import os
 import tempfile
 import threading
@@ -37,6 +38,11 @@ class ClassroomTest(unittest.TestCase):
                 self.assertIn("课程问答",teacher("/assistant?uid=0"))
                 self.assertNotIn("个人周报",teacher("/assistant?uid=0"))
                 teacher("/doc", **day, title="练声说明",body="分句练习",url="https://example.com/lesson")
+                self.assertNotIn("练声说明",client()("/library"))
+                self.assertIn("练声说明",student("/library"))
+                self.assertNotIn("练声说明",student("/"))
+                self.assertIn("账号迁移",student("/profile"))
+                self.assertIn("测试甲甲",student("/profile",name="测试甲甲"))
                 self.assertIn("练声说明",student("/assistant"))
                 with self.assertRaises(urllib.error.HTTPError):
                     student("/ai",**day,mode="教师反馈草稿",question="")
@@ -85,10 +91,31 @@ class ClassroomTest(unittest.TestCase):
                 self.assertNotIn("已练两遍", student("/?day=2026-12-13&panel=checkin"))
                 peer("/register", name="测试乙", num="C01", password=pw)
                 peer("/login", num="C01", password=pw)
+                self.assertIn("测试甲甲",peer("/contacts"))
+                self.assertIn("申请查看主页",peer("/contact?uid=1"))
+                self.assertNotIn("句尾稳定",peer("/contact?uid=1"))
                 with self.assertRaises(urllib.error.HTTPError): peer("/?uid=1")
+                peer("/request",owner=1)
+                self.assertIn("等待同意",peer("/contacts"))
+                peer("/withdraw",owner=1)
+                with self.assertRaises(urllib.error.HTTPError):
+                    student("/grant",viewer=2,decision="yes")
                 peer("/request", num="B01")
+                self.assertIn("申请查看我的主页",student("/contacts?tab=access"))
+                with self.assertRaises(urllib.error.HTTPError):
+                    student("/grant", viewer=2, decision="yes",duration="custom",until="2000-01-01")
                 student("/grant", viewer=2, decision="yes")
                 self.assertIn("句尾稳定",peer("/?uid=1&day=2026-12-12&panel=review"))
+                self.assertNotIn("B01",peer("/?uid=1"))
+                student("/grant",viewer=2,decision="edit",duration="custom",until="2099-12-31")
+                self.assertIn("有效至 2099-12-31",peer("/contacts"))
+                with closing(app.sqlite3.connect(app.DB)) as db:
+                    db.execute("update grants set expires=unixepoch() where viewer=2")
+                    db.commit()
+                with self.assertRaises(urllib.error.HTTPError): peer("/?uid=1")
+                self.assertIn("已到期",peer("/contacts"))
+                peer("/request",owner=1)
+                student("/grant",viewer=2,decision="yes",duration="1")
                 student("/grant", viewer=2, decision="no")
                 with self.assertRaises(urllib.error.HTTPError): peer("/?uid=1")
             finally:

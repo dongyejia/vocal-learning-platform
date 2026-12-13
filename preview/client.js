@@ -33,6 +33,7 @@ function loginHelp(role) {
   summary.textContent="在线预览使用说明";
   const info=document.createElement("p");
   info.textContent="请使用测试资料。账号和记录保存在此浏览器。";
+  if(role==="student") info.textContent+=" 切换学号 001 和 002 可体验双方授权，密码均为 1234。";
   box.append(summary,info);
   if(role==="teacher"){
     const button=document.createElement("button");
@@ -73,7 +74,7 @@ async function loadRuntime() {
   if(typeof WebAssembly==="undefined") throw Error("当前浏览器不支持运行组件，请用系统浏览器打开。");
   stage="正在下载预览组件";
   const [{loadPyodide}, app, adapter] = await Promise.all([
-    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=resonance-2"), source("./adapter.py")
+    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=directory-1"), source("./adapter.py?v=directory-1")
   ]);
   const py = await loadPyodide({indexURL: runtimeURL});
   stage="正在加载数据库组件";
@@ -135,8 +136,9 @@ async function visit(path, method="GET", fields="") {
       const doc = new DOMParser().parseFromString(result.html,"text/html");
       main.replaceChildren(...doc.querySelector("main").childNodes);
       for (const a of main.querySelectorAll('a[href^="/"]')) a.setAttribute("href","#"+a.getAttribute("href"));
-      if (result.path === "/teacher" || result.path === "/student") {
-        loginHelp(result.path.slice(1));
+      const route = result.path.split("?")[0];
+      if ((route === "/teacher" || route === "/student") && main.querySelector('form[action="/login"]')) {
+        loginHelp(route.slice(1));
       }
       history.replaceState(null,"","#"+result.path);
       notice.hidden=persistent;

@@ -71,7 +71,10 @@ document.addEventListener("change",async event=>{
   const input=event.target.closest("[data-photo]");
   if(!input)return;
   const form=input.form,save=form.querySelector("button"),info=form.querySelector("[role=status]");
-  save.disabled=true;form.elements.image.value="";
+  const portrait=form.querySelector(".avatar");
+  if (!input.originalPortrait) input.originalPortrait=portrait.cloneNode(true);
+  portrait.replaceChildren(...input.originalPortrait.cloneNode(true).childNodes);
+  save.disabled=true;form.elements.image.value="";info.replaceChildren();
   const file=input.files[0];if(!file)return;
   const url=URL.createObjectURL(file);
   try{
@@ -83,8 +86,9 @@ document.addEventListener("change",async event=>{
     ctx.drawImage(photo,(photo.width-size)/2,(photo.height-size)/2,size,size,0,0,160,160);
     const jpeg=canvas.toDataURL("image/jpeg",.76);
     form.elements.image.value=jpeg.split(",")[1];
-    const thumb=new Image();thumb.src=jpeg;thumb.alt="头像预览";thumb.width=thumb.height=56;
-    info.replaceChildren(thumb);save.disabled=false;
+    const thumb=new Image();thumb.src=jpeg;thumb.alt="头像预览";
+    portrait.replaceChildren(thumb);
+    save.disabled=false;
   }catch{info.textContent="照片未能读取，请选择 JPG 或 PNG 图片。"}
   finally{URL.revokeObjectURL(url)}
 });
@@ -133,6 +137,29 @@ document.addEventListener("click",event=>{
   let observer;
   let previous = "";
   let previousPanel;
+
+  function syncDuration(select) {
+    const until = select.form.elements.until;
+    const custom = select.value === "custom";
+    until.closest("label").hidden = !custom;
+    until.disabled = !custom;
+    until.required = custom;
+  }
+
+  main.addEventListener("change", event => {
+    if (event.target.matches('select[name="duration"]')) syncDuration(event.target);
+  });
+  main.addEventListener("input", event => {
+    if (!event.target.matches("[data-filter]")) return;
+    const query = event.target.value.trim().toLowerCase();
+    const section = event.target.closest("section");
+    let found = false;
+    for (const row of section.querySelectorAll("[data-entry]")) {
+      row.hidden = !row.textContent.toLowerCase().includes(query);
+      if (!row.hidden) found = true;
+    }
+    section.querySelector("[data-empty]").hidden = found;
+  });
 
   function enter(element, from, duration = 420, delay = 0) {
     if (!element?.animate || reduced.matches) return;
@@ -186,6 +213,7 @@ document.addEventListener("click",event=>{
 
   function render() {
     observer?.disconnect();
+    main.querySelectorAll('select[name="duration"]').forEach(syncDuration);
     const section = main.querySelector(".cards > section");
     if (main.querySelector(".cover")) {
       chapters();
@@ -208,6 +236,10 @@ document.addEventListener("click",event=>{
       }
       if (section && !section.querySelector(".module-word")) lesson(section);
       previous = "space";
+    } else if (main.querySelector(".directory,.library,.profile,.contact-card")) {
+      enter(main.querySelector("section"), {transform:"translateX(22px)"}, 320);
+      revealRows(main.querySelectorAll(".person,.permission,.resource,.profile > form"));
+      previous = "directory";
     } else {
       enter(main.querySelector("section"), {transform:"translateX(24px)", clipPath:"inset(0 0 0 12%)"});
       revealRows(main.querySelectorAll("section > form > :not([type=hidden])"), 70);

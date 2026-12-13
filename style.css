@@ -172,3 +172,42 @@ details[open] > :not(summary),.assignment input:not([type=checkbox]):not([hidden
 @media(prefers-reduced-motion:reduce) {
   *,*::before,*::after,*::backdrop { animation:none!important;transition:none!important }
 }
+
+/* Shared library, profile and class directory */
+header .library-link,.top a:not(.assistant-link) {
+  display:inline-flex;align-items:center;min-height:44px;
+  font-size:16px;color:var(--ink);font-weight:600;text-decoration:none;
+}
+header .library-link { font-size:15px;color:var(--accent) }
+.top a[href$="/profile"] .avatar { margin:0 }
+h1 a:has(.avatar) { text-decoration:none;display:inline-block }
+a .avatar { transition:transform .25s var(--ease) }
+a:active .avatar { transform:scale(.93) }
+.badge { font:600 12px/20px system-ui;padding:0 6px;margin-left:5px;border-radius:16px;color:white;background:#b73336 }
+.read-only { display:block;margin-top:14px;font-size:14px;text-decoration:none }
+main>a:first-child+section:is(.directory,.profile,.library,.contact-card) { margin:6px 0;padding:20px 16px }
+:is(.directory,.profile,.library) h1 { margin:0 0 22px;font-size:28px }
+.choose-photo { position:relative;justify-items:center;justify-self:center;cursor:pointer;color:var(--accent);font-size:16px }
+.choose-photo .avatar { display:grid;width:84px;height:84px;font-size:23px;margin:0 auto 6px }
+.choose-photo:focus-within { outline:2px solid var(--accent);outline-offset:4px }
+.profile [data-avatar] button:disabled { display:none }
+.profile form,.permission form { margin:14px 0 }
+.profile form+form,.permission,.resource { padding-top:16px;border-top:1px solid var(--line) }
+.profile form[action="/logout"] button,.permission form:has([value="no"]) button { background:var(--paper);color:#a13734 }
+.profile form[action="/logout"] { margin-top:24px }
+.profile form [role=status]:empty { display:none }
+.profile input[type=file] { position:absolute;inset:0;opacity:0;height:100%;cursor:pointer }
+.roles { display:flex;flex-wrap:wrap;gap:12px }
+.resource { margin-top:18px }
+.resource h3 { margin:0 }
+.resource p { white-space:pre-wrap;font-size:15px;color:var(--muted) }
+.person { color:inherit;text-decoration:none }
+.person:not([hidden]) { display:block;border-bottom:1px solid var(--line) }
+.contact-line { display:grid;grid-template-columns:auto 1fr;column-gap:6px;align-items:center;padding:14px 0 }
+.contact-line .avatar { grid-row:span 2;width:44px;height:44px }
+.contact-line small { grid-column:2;font-variant-numeric:tabular-nums }
+.person .contact-line { grid-template-columns:auto 1fr auto }
+.person .contact-line:after { content:"›";grid-column:3;grid-row:1 / 3;color:var(--muted);font-size:22px }
+.scope { color:var(--muted);font-size:14px }
+.permission label[hidden] { display:none }
+.permission details { padding:8px 12px }
