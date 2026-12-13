@@ -146,6 +146,20 @@ def contact_line(person,status,show_number=False):
         suffix=f' · {e(number)}'
     return f'<div class="contact-line">{photo}<strong>{e(person["name"])}</strong><small>{e(status)}{suffix}</small></div>'
 
+def mobile_nav(d,uid,active,assistant="/assistant",detail=False):
+    pending=d.execute("select count(*) from grants where owner=? and state='pending'",(uid,)).fetchone()[0]
+    items=[("home","首页","/"),("contacts","通讯录","/contacts"),
+           ("assistant","AI 助教",assistant),("library","资料",None),("profile","我的","/profile")]
+    markup=f'<nav class="dock" aria-label="主导航" data-account="{uid}" data-active="{active}"'
+    markup+=(' data-detail' if detail else '')+'>'
+    for key,label,url in items:
+        attrs=f'href="{e(url)}"' if url else 'role="link" tabindex="0" aria-label="课程资料，打开飞书知识库"'
+        if key==active:
+            attrs+=' aria-current="page"'
+        badge=f'<b class="badge" aria-label="{pending} 条待处理申请">{pending}</b>' if pending and key=="contacts" else ""
+        markup+=f'<a data-tab="{key}" {attrs}><i aria-hidden="true"></i><span>{label}</span>{badge}</a>'
+    return markup+'</nav>'
+
 def lesson_calendar(target, day, panel, month, marked):
     selected=dt.date.fromisoformat(day)
     first=dt.date.fromisoformat(month+"-01") if month else selected.replace(day=1)
@@ -166,7 +180,7 @@ def lesson_calendar(target, day, panel, month, marked):
 
 class Page(BaseHTTPRequestHandler):
     def html(self,body,status=200):
-        data=('''<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>声乐课 · 学习手记</title><link rel=stylesheet href="/style.css"><script defer src="/lesson-ui.js"></script><header><a href="/"><i class="mark" aria-hidden="true"></i>声乐课</a><a class="library-link" role="link" tabindex="0">课程资料</a></header><main>'''+body+'</main></html>').encode()
+        data=('''<!doctype html><html lang="zh-CN"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>声乐课 · 学习手记</title><link rel=stylesheet href="/style.css"><script defer src="/lesson-ui.js"></script><header><a href="/"><i class="mark" aria-hidden="true"></i>声乐课</a><a class="library-link" role="link" tabindex="0">课程资料</a></header><main>'''+body+'</main></html>').encode()
         self.send_response(status)
         self.send_header("Content-Type","text/html; charset=utf-8")
         self.send_header("Cache-Control","no-store")
@@ -380,7 +394,7 @@ class Page(BaseHTTPRequestHandler):
         back="/?"+urlencode(values)
         history=d.execute("select mode,question,answer from (select * from chat_turns where owner=? and student=? and day=? order by id desc limit 30) order by id",(uid,target,day)).fetchall()
         if history and not question and not answer and not error: mode=history[-1]["mode"]
-        body=f'<div class="chat"><div class="chat-bar"><a href="{e(back)}">‹ 学习空间</a><strong>AI 助教</strong></div>'
+        body=f'<div class="chat" data-account="{uid}"><div class="chat-bar"><a href="{e(back)}">‹ 学习空间</a><strong>AI 助教</strong></div>'
         if target: body+=f'<p class="chat-context">{e(person[0])} · {e(day)}</p>'
         body+='<div class="conversation" aria-label="对话记录">'
         if not history: body+='<div class="chat-welcome"><span aria-hidden="true">✳</span><h1>今天想练什么？</h1></div>'
@@ -465,7 +479,7 @@ class Page(BaseHTTPRequestHandler):
             body+=details("更换教师授权码","<p>保留全部课堂记录，其他设备需使用新授权码登录。</p>"+
                           form("change-code",fields,"确认更换"))
         body+=form("logout","","退出登录")
-        self.html(body+'</section>')
+        self.html(body+'</section>'+mobile_nav(d,uid,"profile"))
 
     def contacts(self,d,uid,q):
         access=uid!=0 and q.get("tab")=="access"
@@ -522,7 +536,7 @@ class Page(BaseHTTPRequestHandler):
                     if person["state"]=="pending": status="等待同意"
                 body+=f'<a class="person" href="{url}" data-entry>'+contact_line(person,status,uid==0)+'</a>'
             body+='</div><p data-empty hidden>没有找到匹配的成员。</p>'
-        self.html(body+'</section>')
+        self.html(body+'</section>'+mobile_nav(d,uid,"contacts"))
 
     def contact(self,d,uid,target):
         person=d.execute("""select u.id,u.name,u.num,a.image,g.state,g.expires,
@@ -530,7 +544,7 @@ class Page(BaseHTTPRequestHandler):
             left join grants g on g.owner=u.id and g.viewer=? where u.id=?""",(uid,target)).fetchone()
         check(person and target!=uid,"请选择其他成员")
         if target==0:
-            return self.html('<a href="/contacts">‹ 师生通讯录</a><section class="contact-card">'+contact_line(person,"授课教师")+'</section>')
+            return self.html('<a href="/contacts">‹ 师生通讯录</a><section class="contact-card">'+contact_line(person,"授课教师")+'</section>'+mobile_nav(d,uid,"contacts",detail=True))
         if uid==0:
             return self.go("/?"+urlencode({"uid":target}))
         if person["state"]=="allowed" and not person["expired"]:
@@ -540,7 +554,7 @@ class Page(BaseHTTPRequestHandler):
         body='<a href="/contacts">‹ 师生通讯录</a><section class="contact-card">'+contact_line(person,status)
         body+='<p>对方同意后，你可以在授权期内查看课堂评价、练习和打卡附件。</p>'
         body+=form("withdraw" if pending else "request","","撤回申请" if pending else "申请查看主页",{"owner":target})
-        self.html(body+'</section>')
+        self.html(body+'</section>'+mobile_nav(d,uid,"contacts",detail=True))
 
     def view(self,d,user,path,q):
         if path=="/library":
@@ -611,32 +625,26 @@ class Page(BaseHTTPRequestHandler):
             check(teacher or uid==target,"无权使用该学生的学习记录")
             return self.assistant_page(d,uid,ai_target,day)
         assistant_url="/assistant?"+urlencode({"uid":ai_target,"day":day})
-        image=d.execute("select image from avatars where uid=?",(uid,)).fetchone()
-        me=avatar(user["name"],image[0] if image else None,uid)
-        profile_link=f'<a href="/profile" aria-label="编辑个人信息">{me}</a>'
-        body='<nav class="top">'
-        if teacher or uid!=target:
-            body+=profile_link
-        badge=""
-        if not teacher:
-            pending=d.execute("select count(*) from grants where owner=? and state='pending'",(uid,)).fetchone()[0]
-            badge=f'<b class="badge">{pending}</b>' if pending else ""
-        body+=f'<a href="/contacts">师生通讯录{badge}</a>'
-        body+=f'<a class="assistant-link" href="{e(assistant_url)}">AI 助教</a></nav>'
-        if teacher:
-            body+='<small class="teacher-space">教师工作台</small>' if "uid" in q else '<small>教师工作台</small>'
-        if not teacher and uid!=target:
+        visiting=not teacher and uid!=target
+        body=""
+        if visiting:
             body+=f'<a href="/contacts" class="space-back">‹ 师生通讯录</a><small class="read-only">仅可查看 · {expiry_label(allowed["expires"])}</small>'
         if teacher and not target:
-            body+='<p>学生注册后，可在师生通讯录中选择学生。</p>'
+            body+='<h1>教师工作台</h1><p>学生注册后，可在师生通讯录中选择学生。</p>'
         if target:
             person=d.execute("select * from users where id=?",(target,)).fetchone()
             check(person is not None,"找不到该学生")
             picture=d.execute("select image from avatars where uid=?",(target,)).fetchone()
-            portrait=profile_link if uid==target else avatar(person["name"],picture[0] if picture else None,target)
-            body+=f'<h1>{portrait} {e(person["name"])}</h1>'
-            if teacher or uid==target:
-                body+=f'<p>学号　{e(person["num"])}</p>'
+            portrait=avatar(person["name"],picture[0] if picture else None,target)
+            if uid==target:
+                portrait=f'<a href="/profile" aria-label="编辑个人信息">{portrait}</a>'
+            body+=f'<div class="student-head">{portrait}<div><h1>{e(person["name"])}</h1>'
+            if not visiting:
+                body+=f'<small>学号　{e(person["num"])}</small>'
+            body+='</div>'
+            if teacher:
+                body+='<a class="switch-student" href="/contacts">切换学生 ›</a>'
+            body+='</div>'
             panels={"review":"评价体系","practice":"课后练习"}
             panel=q.get("panel","review" if teacher else "practice")
             if panel not in panels: panel="practice"
@@ -700,7 +708,7 @@ class Page(BaseHTTPRequestHandler):
                     work+=details("其他",content)
                 body+=card("课后练习",work)
             body+='</div>'
-        self.html(body)
+        self.html(body+mobile_nav(d,uid,"contacts" if visiting else "home",assistant_url,visiting))
 
 if __name__=="__main__":
     setup()

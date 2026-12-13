@@ -33,6 +33,14 @@ class ClassroomTest(unittest.TestCase):
                 student("/login", num="A01", password=pw)
                 teacher("/recover", role="teacher", key=(app.DATA/"teacher-recovery.txt").read_text(), password=pw)
                 day = dict(uid=1, day="2026-12-12")
+                for user in (teacher,student):
+                    for page,tab in [("/","home"),("/profile","profile"),("/contacts","contacts")]:
+                        html=user(page)
+                        self.assertIn(f'data-active="{tab}"',html)
+                        self.assertEqual(html.count('data-tab="'),5)
+                    self.assertNotIn('class="dock"',user("/assistant"))
+                    self.assertNotIn('class="dock"',user("/home"))
+                self.assertIn('href="/assistant?uid=1&amp;day=2026-12-12"',teacher("/?uid=1&day=2026-12-12"))
                 self.assertIn("教师反馈草稿",teacher("/assistant?uid=1&day=2026-12-12"))
                 self.assertNotIn("教师反馈草稿",student("/assistant"))
                 self.assertIn("课程问答",teacher("/assistant?uid=0"))
@@ -123,6 +131,8 @@ class ClassroomTest(unittest.TestCase):
                     student("/grant", viewer=2, decision="yes",duration="custom",until="2000-01-01")
                 student("/grant", viewer=2, decision="yes")
                 self.assertIn("句尾稳定",peer("/?uid=1&day=2026-12-12&panel=review"))
+                self.assertIn('data-active="contacts" data-detail',peer("/?uid=1"))
+                self.assertIn('href="/assistant?uid=2&amp;day=2026-12-12"',peer("/?uid=1&day=2026-12-12"))
                 self.assertNotIn("B01",peer("/?uid=1"))
                 student("/grant",viewer=2,decision="edit",duration="custom",until="2099-12-31")
                 self.assertIn("有效至 2099-12-31",peer("/contacts"))

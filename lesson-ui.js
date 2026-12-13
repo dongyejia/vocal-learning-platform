@@ -1,27 +1,35 @@
 // The native link works in both the static preview and the server app.
 const courseLibraryUrl = "";
+const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
+const reduced = {
+  get matches() {
+    return motionPreference.matches && !document.documentElement.classList.contains("motion-on");
+  }
+};
 const libraryLink = document.querySelector(".library-link");
-if (courseLibraryUrl) {
-  libraryLink.href = courseLibraryUrl;
-  libraryLink.rel = "noreferrer";
-} else {
-  const info = document.createElement("span");
-  info.className = "library-info";
-  info.setAttribute("role","status");
-  libraryLink.after(info);
-  let timeout;
-  libraryLink.onclick = () => {
+function configureLibrary(link) {
+  if (courseLibraryUrl) {
+    link.href = courseLibraryUrl;
+    link.rel = "noreferrer";
+    return;
+  }
+  link.onclick = () => {
+    const info = document.querySelector(".library-info");
     info.textContent = "飞书知识库链接待设置";
-    clearTimeout(timeout);
-    timeout = setTimeout(() => { info.textContent = ""; }, 2800);
+    clearTimeout(info.timeout);
+    info.timeout = setTimeout(() => { info.textContent = ""; }, 2800);
   };
-  libraryLink.onkeydown = event => {
-    if (event.key === "Enter") libraryLink.click();
+  link.onkeydown = event => {
+    if (event.key === "Enter") link.click();
   };
 }
-
+const libraryInfo = document.createElement("span");
+libraryInfo.className = "library-info";
+libraryInfo.setAttribute("role","status");
+libraryLink.after(libraryInfo);
+configureLibrary(libraryLink);
 function dismissSheet(sheet) {
-  if (!sheet.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (!sheet.animate || reduced.matches) {
     sheet.close();
     return;
   }
@@ -154,7 +162,6 @@ document.addEventListener("click",event=>{
 /* A preview navigation replaces main's children. The server renders the same markup. */
 (() => {
   const main = document.querySelector("main");
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const easing = "cubic-bezier(.16,1,.3,1)";
   let observer;
   let previous = "";
@@ -169,50 +176,133 @@ document.addEventListener("click",event=>{
   const prefix = preview ? "#" : "";
   const currentPath = () => preview ? location.hash.slice(1) || "/" : location.pathname + location.search;
 
-  // Remember the parent, not every date change or draft submitted inside a screen.
-  function rememberParent(key) {
-    try { sessionStorage.setItem("parent:" + key, currentPath()); } catch {}
+  const accountLabel = document.createElement("span");
+  brand.after(accountLabel);
+  const memory = new Map();
+  let displayed;
+  let lastScroll = 0;
+
+  function readState(account) {
+    try { return JSON.parse(sessionStorage.getItem("navigation:" + account)) || {}; }
+    catch { return memory.get(account) || {}; }
   }
 
-  function parentPath(key, fallback) {
-    try {
-      const stored = sessionStorage.getItem("parent:" + key);
-      if (stored && /^\/(?:contacts)?(?:\?|$)/.test(stored)) return stored;
-    } catch {}
-    return fallback;
+  function saveState(account, state) {
+    memory.set(account, state);
+    try { sessionStorage.setItem("navigation:" + account, JSON.stringify(state)); } catch {}
+  }
+
+  function savePosition() {
+    if (!displayed?.tab) return;
+    const {account, tab, path} = displayed;
+    const state = readState(account);
+    state[tab] = {
+      path:tab === "profile" ? "/profile" : path, scroll:window.scrollY,
+      open:[...main.querySelectorAll("details")].map(item => item.open),
+      filter:main.querySelector("[data-filter]")?.value
+    };
+    saveState(account, state);
+  }
+
+  function safePath(path, fallback) {
+    return /^\/(?:contacts|contact|profile)?(?:\?|$)/.test(path) ? path : fallback;
   }
 
   main.addEventListener("click", event => {
-    const link = event.target.closest("a");
-    if (!link) return;
-    const route = link.getAttribute("href").replace(/^#/, "").split("?")[0];
-    if (main.querySelector(".directory") && route === "/profile") rememberParent(route);
-    if (!main.querySelector(".top")) return;
-    if (route === "/assistant" || route === "/profile") rememberParent(route);
-    if (route === "/contacts" && !main.querySelector(".read-only,.teacher-space")) rememberParent(route);
-  });
-
-  function updateBack() {
-    const home = Boolean(main.querySelector(".cover"));
-    brand.hidden = !home;
-    back.hidden = home;
-    if (home) return;
-    const old = main.querySelector(":scope > a:first-child,.chat-bar a,.space-back");
-    let target = old?.getAttribute("href").replace(/^#/, "") || "/";
-    if (old) old.hidden = true;
-    const path = currentPath();
-    const route = path.split("?")[0];
-    if (main.querySelector(".top")) {
-      target = main.querySelector(".read-only,.teacher-space") ? "/contacts" : "/home";
-    } else if (main.querySelector(".profile,.directory,.chat")) {
-      target = parentPath(route, target);
-    } else if (main.querySelector("form[action='/recover'],form[action='/register']")) {
-      target = route;
-    } else if (main.querySelector("form[action='/login']")) {
-      target = "/home";
+    const link = event.target.closest("a[href]");
+    if (!link || !displayed || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const tab = link.dataset.tab;
+    if (tab === "library") return;
+    if (tab && tab === displayed.tab && tab !== "assistant") {
+      event.preventDefault();
+      window.scrollTo({top:0, behavior:reduced.matches ? "instant" : "smooth"});
+      return;
     }
-    back.href = prefix + target;
+    if (tab || link.matches(".person,.switch-student,.student-head a")) savePosition();
+    if (tab === "assistant") {
+      const state = readState(displayed.account);
+      state.returnTo = displayed.tab === "profile" ? "/profile" : displayed.path;
+      saveState(displayed.account, state);
+    }
+  });
+  window.addEventListener("pagehide", savePosition);
+
+  function restorePosition(saved) {
+    if (!saved || saved.path !== currentPath()) return;
+    main.querySelectorAll("details").forEach((item,i) => {
+      if (saved.open?.[i] !== undefined) item.open = saved.open[i];
+    });
+    const search = main.querySelector("[data-filter]");
+    if (search && saved.filter) {
+      search.value = saved.filter;
+      search.dispatchEvent(new Event("input", { bubbles:true }));
+    }
+    window.scrollTo(0, saved.scroll || 0);
   }
+
+  function updateNavigation() {
+    const oldScreen = displayed;
+    libraryInfo.textContent = "";
+    const dock = main.querySelector(".dock");
+    const chat = main.querySelector(".chat");
+    const account = (dock || chat)?.dataset.account;
+    const state = account ? readState(account) : {};
+    const primary = dock && !dock.hasAttribute("data-detail");
+    const cover = main.querySelector(".cover");
+    const path = currentPath();
+    const old = main.querySelector(":scope > a:first-child,.chat-bar a");
+    if (old) old.hidden = true;
+    brand.hidden = !(primary || cover);
+    brand.href = prefix + "/home";
+    back.hidden = Boolean(primary || cover);
+    libraryLink.hidden = !cover;
+    accountLabel.textContent = primary ? (account === "0" ? "教师工作台" : "学生空间") : "";
+    accountLabel.hidden = !primary;
+    let parent = old?.getAttribute("href").replace(/^#/, "") || "/";
+    if (chat) parent = safePath(state.returnTo, parent);
+    if (dock && !primary) parent = safePath(state.contacts?.path, "/contacts");
+    if (main.querySelector("form[action='/recover'],form[action='/register']")) parent = path.split("?")[0];
+    if (main.querySelector("form[action='/login']")) parent = "/home";
+    back.href = prefix + parent;
+    displayed = account ? {account, path, tab:primary ? dock.dataset.active : null} : null;
+    if (!dock) return;
+
+    const active = dock.dataset.active;
+    for (const tab of ["home","contacts","profile"]) {
+      const item = dock.querySelector('[data-tab="'+tab+'"]');
+      const fallback = tab === "home" ? "/" : "/" + tab;
+      item.href = prefix + safePath(state[tab]?.path, fallback);
+    }
+    const ai = dock.querySelector('[data-tab="assistant"]');
+    if (active === "home") {
+      state.assistant = ai.getAttribute("href").replace(/^#/,"");
+    } else if (/^\/assistant\?/.test(state.assistant)) {
+      ai.href = prefix + state.assistant;
+    }
+    configureLibrary(dock.querySelector('[data-tab="library"]'));
+    const index = ["home","contacts","assistant","library","profile"].indexOf(active);
+    dock.style.setProperty("--slot", index);
+    const marker = document.createElement("span");
+    marker.className = "dock-marker";
+    dock.prepend(marker);
+    if (!reduced.matches && Number.isInteger(state.slot) && state.slot !== index) {
+      marker.animate([{transform:"translateX(" + state.slot * 100 + "%)"},
+        {transform:"translateX(" + index * 100 + "%)"}],{duration:360,easing});
+    }
+    state.slot = index;
+    saveState(account, state);
+    if (primary && oldScreen?.tab !== active) {
+      requestAnimationFrame(() => restorePosition(state[active]));
+    }
+    lastScroll = window.scrollY;
+  }
+
+  window.addEventListener("scroll", () => {
+    const y = Math.max(0, window.scrollY);
+    if (Math.abs(y-lastScroll) < 18 && y > 0) return;
+    main.querySelector(".dock")?.classList.toggle("compact", y > 80 && y > lastScroll);
+    lastScroll = y;
+  }, {passive:true});
 
   function syncDuration(select) {
     const until = select.form.elements.until;
@@ -276,20 +366,39 @@ document.addEventListener("click",event=>{
     word.lang = "en";
     word.setAttribute("aria-hidden", "true");
     word.textContent = review ? "Review." : "Practice.";
-    section.prepend(word);
+    const heading = document.createElement("div");
+    heading.className = "module-heading";
+    heading.append(word, section.querySelector("h2"));
+    section.prepend(heading);
     const active = main.querySelector(".lesson-nav [aria-current]");
     if (previous === "space" && active && previousPanel !== section.dataset.panel) {
       enter(active, {transform:review ? "translateX(100%)" : "translateX(-100%)"}, 340);
     }
     previousPanel = section.dataset.panel;
     enter(word, {transform:"translateY(20px) scaleY(.76)", clipPath:"inset(0 0 100%)"}, 520);
-    revealRows(section.querySelectorAll(":scope > :not(.module-word)"), 65);
+    enter(heading,{clipPath:"inset(0 90% 0 0)"},650);
+    revealRows(section.querySelectorAll(":scope > :not(.module-heading)"), 65);
     enter(section.querySelector("progress"), {clipPath:"inset(0 100% 0 0)"}, 580);
   }
 
-  function render() {
+  function render(changes = []) {
     observer?.disconnect();
-    updateBack();
+    const outgoingScroll = lastScroll;
+    updateNavigation();
+    if (previous === "chat" && main.querySelector(".dock") && !reduced.matches && main.animate) {
+      const outgoing = changes.flatMap(change => [...change.removedNodes]).find(node => node.classList?.contains("chat"));
+      if (outgoing) {
+        const veil = document.createElement("div");
+        veil.className = "chat-veil";
+        veil.inert = true;
+        veil.append(outgoing);
+        document.body.append(veil);
+        veil.scrollTop = outgoingScroll;
+        const close = veil.animate([{clipPath:"circle(120vmax at 50% 94%)"},{clipPath:"circle(0 at 50% 94%)"}],
+          {duration:360,easing:"cubic-bezier(.45,0,.8,.45)"});
+        close.onfinish = () => veil.remove();
+      }
+    }
     main.querySelectorAll('select[name="duration"]').forEach(syncDuration);
     const section = main.querySelector(".cards > section");
     if (main.querySelector(".cover")) {
@@ -306,10 +415,15 @@ document.addEventListener("click",event=>{
         last.scrollIntoView({block:"start"});
         enter(last, {transform:"translateY(14px)", clipPath:"inset(0 0 90%)"}, 440);
       }
+      if (previous !== "chat" && !reduced.matches && main.animate) {
+        const origin = "50% " + (window.scrollY + window.innerHeight - 130) + "px";
+        main.animate([{clipPath:"circle(26px at "+origin+")"},{clipPath:"circle(120vmax at "+origin+")"}],
+          {duration:540,easing});
+      }
       previous = "chat";
-    } else if (main.querySelector(".top")) {
+    } else if (main.querySelector(".student-head")) {
       if (previous !== "space") {
-        revealRows(main.querySelectorAll(":scope > .top, :scope > h1, :scope > .calendar, .lesson-nav"));
+        revealRows(main.querySelectorAll(":scope > .student-head, :scope > .calendar, .lesson-nav"));
       }
       if (section && !section.querySelector(".module-word")) lesson(section);
       previous = "space";
@@ -325,6 +439,19 @@ document.addEventListener("click",event=>{
   }
 
   render();
+  window.addEventListener("preview-motion", () => {
+    observer?.disconnect();
+    if (main.querySelector(".cover")) chapters();
+  });
+  function adjustKeyboard() {
+    const screen = window.visualViewport;
+    const gap = screen && main.querySelector(".chat textarea:focus")
+      ? Math.max(0, window.innerHeight - screen.height - screen.offsetTop) : 0;
+    document.body.style.setProperty("--keyboard",gap+"px");
+  }
+  window.visualViewport?.addEventListener("resize", adjustKeyboard);
+  window.visualViewport?.addEventListener("scroll", adjustKeyboard);
+  main.addEventListener("focusout", () => requestAnimationFrame(adjustKeyboard));
   new MutationObserver(render).observe(main, {childList:true});
   document.addEventListener("submit", event => {
     const form = event.target;

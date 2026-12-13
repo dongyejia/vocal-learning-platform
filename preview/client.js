@@ -76,7 +76,7 @@ async function loadRuntime() {
   if(typeof WebAssembly==="undefined") throw Error("当前浏览器不支持运行组件，请用系统浏览器打开。");
   stage="正在下载预览组件";
   const [{loadPyodide}, app, adapter] = await Promise.all([
-    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=navigation-2"), source("./adapter.py?v=navigation-2")
+    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=dock-1"), source("./adapter.py?v=dock-1")
   ]);
   const py = await loadPyodide({indexURL: runtimeURL});
   stage="正在加载数据库组件";
