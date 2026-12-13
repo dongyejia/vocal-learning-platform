@@ -206,7 +206,7 @@ class Page(BaseHTTPRequestHandler):
 
     def handle_page(self,post):
         path=urlsplit(self.path)
-        assets = {"/lesson-ui.js":"application/javascript","/style.css":"text/css; charset=utf-8", "/resonance.webp":"image/webp"}
+        assets = {"/lesson-ui.js":"application/javascript","/style.css":"text/css; charset=utf-8", "/concert.webp":"image/webp", "/scenes.webp":"image/webp", "/score.ttf":"font/ttf"}
         if path.path in assets:
             self.send_response(200)
             self.send_header("Content-Type",assets[path.path])
@@ -639,18 +639,18 @@ class Page(BaseHTTPRequestHandler):
             if path not in ("/teacher","/student"):
                 return self.html("""
                     <article class="cover">
-                      <div class="resonance" aria-hidden="true"></div>
+                      <div class="stage" aria-hidden="true"></div>
                       <div class="cover-copy">
-                        <h1><span>声乐</span><span>学习手记</span></h1>
-                        <p>课堂评价、课后练习与每日打卡</p>
+                        <h1><span>声乐<i lang="en" aria-hidden="true">Vocal Journal</i></span><span>学习手记</span></h1>
+                        <p>一遍一遍，唱出自己的声音。</p>
                         <nav aria-label="选择身份">
                           <a class="primary" href="/student">进入学生端 <b aria-hidden="true">↗</b></a>
                           <a class="secondary" href="/teacher">进入教师端 <b aria-hidden="true">↗</b></a>
                         </nav>
                       </div>
                     </article>
-                    <section class="chapter"><h2 lang="en">Practice.</h2><div class="chapter-card"><h3>课后练习</h3><p>按日期领取任务，完成一项，打卡一项。</p></div><div class="chapter-card"><h3>自主加练</h3><p>把额外练习和作品留在当天的学习记录里。</p></div></section>
-                    <section class="chapter dark"><h2 lang="en">Review.</h2><div class="chapter-card"><h3>课堂评价</h3><p>从气息支持到作品表达，查看教师为本节课标记的要点。</p></div><div class="chapter-card"><h3>AI 助教</h3><p>结合知识库提问，回顾一周的练习。</p></div></section>""")
+                    <section class="chapter"><h2 lang="en">Practice.</h2><p class="verse">从一句唱不稳的地方开始。</p><div class="encore" aria-hidden="true"></div><div class="chapter-card"><h3>课后练习</h3><p>按日期领取任务，完成一项，打卡一项。</p></div><div class="chapter-card"><h3>自主加练</h3><p>把额外练习和作品留在当天的学习记录里。</p></div></section>
+                    <section class="chapter reprise"><h2 lang="en">Review.</h2><p class="verse">回头听，才听得见改变。</p><div class="chapter-card"><h3>课堂评价</h3><p>从气息支持到作品表达，查看教师为本节课标记的要点。</p></div><div class="chapter-card"><h3>AI 助教</h3><p>结合知识库提问，回顾本月的练习。</p></div></section>""")
             teacher=path=="/teacher"
             ident="" if teacher else field("学号","num")
             label="授权码" if teacher else "密码"

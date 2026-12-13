@@ -493,6 +493,8 @@ document.addEventListener("click",event=>{
         enter(entry.target.querySelector("h2"), {
           clipPath:"inset(0 0 100%)", transform:"translateY(54px) scaleY(.7)"
         }, 1300);
+        const image = entry.target.querySelector(".encore");
+        if (image) enter(image, {clipPath:"inset(0 100% 0 0)", transform:"translateY(12px)"}, 1400, 160);
         entry.target.querySelectorAll(".chapter-card").forEach((card, i) => {
           enter(card, { transform:"translateY(36px)", clipPath:"inset(0 0 100%)" },
             950, 280 + i * 140);
