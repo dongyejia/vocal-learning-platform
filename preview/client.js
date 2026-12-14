@@ -1,4 +1,11 @@
 const runtimeURL = new URL("./runtime-0.27.7/", import.meta.url).href;
+// Only immutable engine files are cached. Private records stay in IndexedDB.
+async function prepareCache() {
+  if (!navigator.serviceWorker || !window.isSecureContext) return;
+  await navigator.serviceWorker.register("./runtime-cache.js");
+  await navigator.serviceWorker.ready;
+}
+const cacheReady = prepareCache().catch(()=>{});
 const main = document.querySelector("main");
 const notice = document.querySelector("#notice");
 let runtimePromise;
@@ -75,12 +82,15 @@ function syncFS(py, read) {
 async function loadRuntime() {
   if(typeof WebAssembly==="undefined") throw Error("当前浏览器不支持运行组件，请用系统浏览器打开。");
   stage="正在下载预览组件";
-  const [{loadPyodide}, app, adapter] = await Promise.all([
-    import(runtimeURL + "pyodide.mjs"), source("../app.py?v=concert-1"), source("./adapter.py?v=concert-1")
+  const [py, app, adapter] = await Promise.all([
+    (async()=>{
+      await Promise.race([cacheReady,new Promise(resolve=>setTimeout(resolve,450))]);
+      const {loadPyodide}=await import(runtimeURL+"pyodide.mjs");
+      return loadPyodide({indexURL:runtimeURL,packages:["sqlite3","ssl","hashlib"]});
+    })(),
+    source("../app.py?v=fast-1"), source("./adapter.py?v=concert-1")
   ]);
-  const py = await loadPyodide({indexURL: runtimeURL});
   stage="正在加载数据库组件";
-  await py.loadPackage(["sqlite3", "ssl", "hashlib"]);
   py.FS.writeFile("/home/pyodide/app.py", app);
   py.FS.mkdir("/class-data");
   stage="正在打开本机数据";
@@ -201,3 +211,4 @@ window.addEventListener("hashchange",()=>{
   visit(here());
 });
 if(here()!=="/" || currentSession) visit(here());
+else requestAnimationFrame(()=>requestAnimationFrame(()=>runtime().catch(()=>{})));
