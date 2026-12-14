@@ -12,7 +12,7 @@ if (!desktop) {
     document.documentElement.classList.add("device-screen");
     document.documentElement.classList.toggle("motion-on",allowMotion());
   }
-  await import("../lesson-ui.js?v=concert-1");
+  await import("../lesson-ui.js?v=library-1");
   await import("./client.js?v=concert-1");
 } else {
   const style = document.createElement("link");

@@ -1,5 +1,7 @@
 data/
 __pycache__/
 .env*
+*.dpapi
+*.dpapi.tmp
 *.sqlite*
 *.docx

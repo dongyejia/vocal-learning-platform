@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import sqlite3
+import urllib.error
 import urllib.request
 from getpass import getpass
 from html import escape
@@ -488,6 +489,10 @@ class Page(BaseHTTPRequestHandler):
             try:
                 with urllib.request.urlopen(req,timeout=45) as response:
                     result=json.load(response)["choices"][0]["message"]["content"]
+            except urllib.error.HTTPError as ex:
+                if ex.code == 402:
+                    return display("DeepSeek 账户余额不足，请充值后重试。" if uid==0 else "AI 助教额度不足，请联系教师。")
+                return display("AI 服务暂时不可用，请稍后重试。")
             except Exception: return display(error="AI 服务暂时不可用，请稍后重试。")
         d.execute("insert into chat_turns(owner,student,day,mode,question,answer) values(?,?,?,?,?,?)",(uid,target,day,mode,prompt,result))
         d.commit()
@@ -785,6 +790,9 @@ class Page(BaseHTTPRequestHandler):
         self.html(body+mobile_nav(d,uid,"contacts" if visiting else "home",assistant_url,visiting or teacher))
 
 if __name__=="__main__":
+    if os.name=="nt" and not os.getenv("DEEPSEEK_API_KEY") and (DATA/"deepseek.dpapi").exists():
+        from local_key import load_key
+        os.environ["DEEPSEEK_API_KEY"]=load_key(DATA/"deepseek.dpapi")
     setup()
     port=int(os.getenv("PORT",8765))
     print(f"声乐学习手记 http://127.0.0.1:{port}",flush=True)

@@ -128,6 +128,11 @@ class ClassroomTest(unittest.TestCase):
                 peer("/register", name="测试乙", num="C01", password=pw)
                 peer("/login", num="C01", password=pw)
                 self.assertNotIn("节奏",teacher("/?uid=2&day=2026-12-12"))
+                with patch.dict(os.environ, DEEPSEEK_API_KEY="mock"), patch.object(
+                    app.urllib.request, "urlopen", side_effect=urllib.error.HTTPError("",402,"",{},None)
+                ):
+                    self.assertIn("请联系教师",student("/ai",**day,question="test"))
+                    self.assertIn("余额不足",teacher("/ai",**day,question="test"))
                 with patch.object(app.Page,"demo_chat",True,create=True):
                     self.assertIn("知识库已收录：练声说明",student("/ai",**day,question="@飞书知识库 怎样练习？"))
                     general=student("/ai",**day,question="接下来呢？")

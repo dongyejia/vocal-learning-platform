@@ -1,5 +1,5 @@
 // The native link works in both the static preview and the server app.
-const courseLibraryUrl = "";
+const courseLibraryUrl = "https://my.feishu.cn/wiki/NKlWwQv1visOaVkJWwTc2tTZnUg?from=from_copylink";
 const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
 const reduced = {
   get matches() {
@@ -10,7 +10,8 @@ const libraryLink = document.querySelector(".library-link");
 function configureLibrary(link) {
   if (courseLibraryUrl) {
     link.href = courseLibraryUrl;
-    link.rel = "noreferrer";
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
     return;
   }
   link.onclick = () => {
