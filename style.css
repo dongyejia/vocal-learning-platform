@@ -277,8 +277,8 @@ html:has(.dock) { scroll-padding-bottom:118px }
   transform:translateX(-50%);width:min(calc(100% - 24px),488px);
   display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:center;
   padding:6px 7px;border-radius:38px;border:1px solid #ffffffef;
-  background:rgba(255,255,255,.94);backdrop-filter:blur(22px) saturate(160%);
-  box-shadow:0 9px 30px #172c641a,0 2px 6px #1425530a,inset 0 0 0 1px #27386609;
+  background:#fffdf9f5;backdrop-filter:blur(12px);
+  box-shadow:0 9px 28px -8px #513e2f35;
   transition:padding .32s var(--ease),bottom .32s var(--ease);
 }
 .dock a {
@@ -292,7 +292,7 @@ html:has(.dock) { scroll-padding-bottom:118px }
 .dock .badge { position:absolute;top:1px;left:56%;font-size:11px;line-height:17px;padding:0 5px;margin:0 }
 .dock-marker {
   position:absolute;left:7px;top:6px;bottom:6px;width:calc((100% - 14px) / 5);border-radius:30px;
-  background:#f6eadf;transform:translateX(calc(var(--slot) * 100%));pointer-events:none;
+  background:#f4ede3;transform:translateX(calc(var(--slot) * 100%));pointer-events:none;
 }
 .dock.compact { padding-block:3px;bottom:max(8px,env(safe-area-inset-bottom)) }
 .dock.compact a { min-height:50px }
@@ -315,15 +315,15 @@ html:has(.dock) { scroll-padding-bottom:118px }
 .dock [data-tab=assistant] span { margin-top:32px;transition:margin .32s var(--ease) }
 .dock [data-tab=assistant] i {
   position:absolute;bottom:24px;width:56px;height:56px;border-radius:50%;
-  background:linear-gradient(140deg,#bb704c,#803820 66%,#59251c);
-  box-shadow:0 4px 16px #6d341e37,0 0 0 4px #fff,inset 0 2px 5px #ffffff40;
-  transition:transform .34s var(--ease);transform-origin:bottom;
+  background:#30251f;box-shadow:0 6px 14px -5px #43291360;
+  transition:transform .42s var(--ease),translate .45s var(--ease);transform-origin:bottom
 }
-.dock [data-tab=assistant] i:before,.dock [data-tab=assistant] i:after {
-  inset:13px 15px 11px 11px;background:white;
-  clip-path:polygon(50% 0,57% 26%,66% 37%,78% 44%,100% 50%,78% 56%,66% 63%,57% 74%,50% 100%,43% 74%,34% 63%,22% 56%,0 50%,22% 44%,34% 37%,43% 26%);
+.dock [data-tab=assistant] i:before {
+  inset:5px;border-radius:50%;border:1px solid #d8a86b9c;
 }
-.dock [data-tab=assistant] i:after { inset:9px 8px 34px 35px }
+.dock [data-tab=assistant] i:after {
+  inset:20%;background:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36' fill='none' stroke='%23f6d197' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M3 19Q8 19 10 11T15 18T20 26T25 15T33 17'/%3E%3Cpath opacity='.77' d='M3 19Q9 11 12 23T18 16T24 18T33 17'/%3E%3C/svg%3E");
+}
 .dock.compact [data-tab=assistant] i { transform:scale(.78) }
 .dock.compact [data-tab=assistant] span { margin-top:26px }
 @media(pointer:coarse) {
@@ -422,3 +422,73 @@ main:has(.auth-help,.auth-tabs) button { background:var(--ink);border-radius:10p
 .roster .stats strong { font:400 32px/1 var(--roman) }
 .roster .student-row:not([hidden]) { border-radius:0;margin:0;padding:18px 4px;background:transparent;border-bottom:1px solid var(--line) }
 .cards section,.calendar:not(.cards details),.roster .stats { border-radius:13px }
+
+/* Daily workflow */
+.roster-tools { display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;margin-bottom:10px }
+.roster-tools :is(select,button) { min-height:44px;font-size:14px;padding:6px 9px;border:1px solid var(--line);background:white;color:var(--ink);border-radius:10px }
+.roster-tools button[aria-pressed=true] { background:var(--ink);color:white }
+.roster details,.student-head+details,details:has(>.backlog) { padding:4px 14px;border-radius:12px }
+.roster details[open] { padding-bottom:14px }
+.backlog a { display:flex;align-items:center;min-height:46px;border-top:1px solid var(--line);text-decoration:none;font-variant-numeric:tabular-nums }
+.backlog a:after { content:"›";margin-left:auto }
+.audience { padding:4px 10px;margin:0 0 12px }
+.audience label { display:flex;align-items:center;min-height:44px }
+.audience input { width:20px;min-height:20px }
+.task-row form+form { margin-top:10px }
+form:is([action="/withdraw-task"],[action="/undo"]) button { color:#96312b;background:#fff0ea }
+.toast { position:fixed;top:60px;left:50%;transform:translateX(-50%);z-index:8;background:var(--ink);color:white;padding:9px 18px;border-radius:12px;white-space:nowrap }
+[data-sending] button { opacity:.6;pointer-events:none }
+[role=alert] { color:#972920 }
+@media(max-height:740px) {
+  .student-head { margin:0 2px 12px }
+  .student-head .avatar { width:44px;height:44px;font-size:16px }
+  .student-head h1 { font-size:20px }
+  .module-heading { padding-block:12px;display:flex;gap:10px;align-items:center;margin-bottom:6px }
+  .module-heading:after,.module-word { display:none }
+  .calendar:not(.cards details),.student-head+details,details:has(>.backlog) { padding-block:0;margin:7px 0 }
+  .lesson-nav { margin-top:6px }
+  .cards .task-row { padding-block:8px }
+  .roster-title { margin-bottom:10px }
+  .roster .stats { margin-bottom:8px }
+  .roster .stats button { padding-block:5px }
+}
+
+/* Matte ink, brass and transient reflected light */
+:is(.cover nav a,form>button:not(.quiet),.sheet-save button,[data-assign],[data-picker]) {
+  border-radius:10px;letter-spacing:.035em;font-weight:550;
+}
+:is(.cover nav a,button,.dock a) { -webkit-tap-highlight-color:transparent;touch-action:manipulation }
+:is(.cover nav a,button:enabled:not(.quiet,.stats button,.chips button,.roster-tools button,.composer button)) {
+  position:relative;isolation:isolate;overflow:hidden;
+  transition:box-shadow .46s var(--ease),transform .48s var(--ease),background-color .3s;
+}
+:is(.cover nav a,button:enabled:not(.quiet,.stats button,.chips button,.roster-tools button,.composer button))::before {
+  content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;opacity:0;
+  background:radial-gradient(ellipse 70% 150% at var(--light-x,50%) var(--light-y,0%),#ffdfaa44,transparent);
+  transition:opacity .5s var(--ease)
+}
+:is(.cover nav a,button):is(:active,:focus-visible)::before {opacity:1}
+@media(hover:hover) and (pointer:fine) {
+  :is(.cover nav a,button:enabled):hover::before {opacity:1}
+  :is(.cover nav a,.sheet-save button,form>button,[data-assign],[data-picker]):hover {
+    transform:translateY(-3px);box-shadow:0 10px 16px -8px #4b2a1954
+  }
+  .dock a:hover i { translate:0 -3px }
+  .dock [data-tab=assistant]:hover i { translate:0 -5px }
+  .student-row:hover {background-color:#fff9f1}
+}
+.dock a i { transition:translate .38s var(--ease) }
+button:enabled:active,.cover nav a:active {transform:translateY(1px) scale(.98);transition-duration:.11s;box-shadow:none}
+.glint { pointer-events:none;position:fixed;z-index:90;border-radius:50%;background:#c38743 }
+.toast {top:auto;bottom:calc(108px + env(safe-area-inset-bottom));font-size:14px;box-shadow:0 7px 18px -6px #4329164a;pointer-events:none}
+@media(max-height:740px) {
+  .cards .module-heading,.cards .remaining {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0;margin:0}
+  .cards section { padding:12px 14px }
+  .cards .progress { margin:0 0 4px;font-size:14px }
+  .cards .task-row h3 {margin:0 0 6px}
+  .task-row form[action="/complete-task"] button {min-height:44px}
+  .roster details {margin-block:6px}
+}
+@media(prefers-reduced-motion:reduce) {
+  html:not(.motion-on) :is(button,.dock a,.cover nav a,.dock a i):is(:hover,:active) { translate:none;transform:none }
+}

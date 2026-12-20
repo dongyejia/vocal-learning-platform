@@ -153,10 +153,11 @@ document.addEventListener("click", event => {
     }
     for(const name of original.keys())if(!draft.has(name))changes.push({name,remove:true});
     const f=e.currentTarget;
+    f.querySelectorAll("input[type=hidden]").forEach(node=>node.remove());
     for(const [k,v] of Object.entries({changes:JSON.stringify(changes),day:trigger.dataset.day,uid:trigger.dataset.uid})){
       const input=document.createElement("input");input.type="hidden";input.name=k;input.value=v;f.append(input);
     }
-    if(location.pathname.includes("/preview/"))queueMicrotask(()=>sheet.close());
+
   });
   paint();sheet.showModal();
 });
@@ -192,6 +193,23 @@ document.addEventListener("click",event=>{
   sheet.innerHTML='<div class="sheet-head"><h2>布置课后练习</h2><button class="quiet" type="button" data-cancel>取消</button></div><form class="assign-form" method="post" action="/assign-practice"><div class="sheet-body"><div class="assign-tools"><button type="button" data-last>沿用上次练习</button><button type="button" data-new>＋ 自定义</button></div><div data-list></div><label hidden data-custom>练习名称<input maxlength="60"><button type="button">加入本次</button></label></div><div class="sheet-save"><button disabled>布置所选练习</button></div></form>';
   document.body.append(sheet);
   const find=s=>sheet.querySelector(s), form=find("form"), list=find("[data-list]"),save=find(".sheet-save button");
+  const peers=JSON.parse(trigger.dataset.peers || "[]");
+  const audience=document.createElement("details");
+  const summary=document.createElement("summary");
+  const person=document.querySelector(".student-head h1")?.textContent || "当前学生";
+  audience.className="audience";
+  audience.append(summary);
+  const update=()=>{
+    const count=audience.querySelectorAll(":checked").length;
+    summary.textContent=count ? "布置给 "+person+" 等 "+(count+1)+" 人" : "仅 "+person+" · 添加同学";
+  };
+  for(const [id,name] of peers){
+    const label=document.createElement("label"),check=document.createElement("input");
+    check.type="checkbox";check.name="also_"+id;
+    label.append(check,name);audience.append(label);
+  }
+  audience.onchange=update;update();
+  if(peers.length)find(".sheet-body").prepend(audience);
   const entries=[];
   const refresh=()=>{const n=entries.filter(x=>x.check.checked).length;save.disabled=!n;save.textContent=n?'布置 '+n+' 项练习':'请选择练习'};
   function add(kind,title="",selected=false){
@@ -219,7 +237,7 @@ document.addEventListener("click",event=>{
   function create(){if(!input.value.trim())return;add(input.value.trim(),"",true);input.value="";custom.hidden=true;entries.at(-1).note.focus()}
   custom.querySelector("button").onclick=create;input.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();create()}};
   find("[data-cancel]").onclick=()=>dismissSheet(sheet);sheet.onclose=()=>{sheet.remove();trigger.focus()};
-  form.onsubmit=()=>{if(location.pathname.includes("/preview/"))queueMicrotask(()=>sheet.close())};
+
   sheet.showModal();
 });
 /* A preview navigation replaces main's children. The server renders the same markup. */
@@ -262,6 +280,7 @@ document.addEventListener("click",event=>{
     state[tab] = {
       path:tab === "profile" ? "/profile" : path, scroll:window.scrollY,
       open:[...main.querySelectorAll("details")].map(item => item.open),
+      cohort:main.querySelector("[data-cohort]")?.value,
       filter:main.querySelector("[data-filter]")?.value,
       group:main.querySelector('[data-group][aria-pressed="true"]')?.dataset.group
     };
@@ -277,6 +296,11 @@ document.addEventListener("click",event=>{
     if (!link || !displayed || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const tab = link.dataset.tab;
     if (tab === "library") return;
+    if (link.matches(".student-row")) {
+      const state=readState(displayed.account);
+      state.recent=[link.dataset.id,...(state.recent||[]).filter(id=>id!==link.dataset.id)].slice(0,8);
+      saveState(displayed.account,state);
+    }
     if (tab && tab === displayed.tab && tab !== "assistant") {
       event.preventDefault();
       window.scrollTo({top:0, behavior:reduced.matches ? "instant" : "smooth"});
@@ -297,6 +321,8 @@ document.addEventListener("click",event=>{
       if (saved.open?.[i] !== undefined) item.open = saved.open[i];
     });
     const search = main.querySelector("[data-filter]");
+    const cohort=main.querySelector("[data-cohort]");
+    if(cohort && saved.cohort)cohort.value=saved.cohort;
     if (saved.group) main.querySelector('[data-group="'+saved.group+'"]')?.click();
     if (search && saved.filter) {
       search.value = saved.filter;
@@ -450,12 +476,14 @@ document.addEventListener("click",event=>{
 
   main.addEventListener("change", event => {
     if (event.target.matches('select[name="duration"]')) syncDuration(event.target);
+    if(event.target.matches("[data-cohort]"))main.querySelector("[data-filter]").dispatchEvent(new Event("input",{bubbles:true}));
     if (event.target.matches('.roster input[type=date]') && event.target.value) event.target.form.requestSubmit();
   });
   main.addEventListener("click", event => {
     const button=event.target.closest("[data-group]");
     if(!button) return;
-    main.querySelectorAll("[data-group]").forEach(item=>item.setAttribute("aria-pressed",item===button));
+    const active=button.getAttribute("aria-pressed")==="true" ? main.querySelector("[data-group=all]") : button;
+    main.querySelectorAll("[data-group]").forEach(item=>item.setAttribute("aria-pressed",item===active));
     main.querySelector("[data-filter]")?.dispatchEvent(new Event("input",{bubbles:true}));
   });
   main.addEventListener("input", event => {
@@ -463,10 +491,12 @@ document.addEventListener("click",event=>{
     const query = event.target.value.trim().toLowerCase();
     const section = event.target.closest("section");
     const group=section.querySelector('[data-group][aria-pressed="true"]')?.dataset.group;
+    const cohort=section.querySelector("[data-cohort]")?.value;
+    const recent=readState("0").recent || [];
     let found = false;
     for (const row of section.querySelectorAll("[data-entry]")) {
-      const matches=!group || group==="all" || row.dataset.groups.split(" ").includes(group);
-      row.hidden = !matches || !row.textContent.toLowerCase().includes(query);
+      const matches=!group || group==="all" || (group==="recent" ? recent.includes(row.dataset.id) : row.dataset.groups.split(" ").includes(group));
+      row.hidden = !matches || Boolean(cohort && cohort!==row.dataset.label) || !row.textContent.toLowerCase().includes(query);
       if (!row.hidden) found = true;
     }
     section.querySelector("[data-empty]").hidden = found;
@@ -532,6 +562,19 @@ document.addEventListener("click",event=>{
     observer?.disconnect();
     const outgoingScroll = lastScroll;
     updateNavigation();
+    const toast=main.querySelector(".toast");
+    if(toast && !toast.hidden){
+      if(!reduced.matches && toast.animate){
+        toast.animate([{opacity:0,translate:"0 12px"},{opacity:1,translate:"0 0"}],{duration:340,easing});
+        const box=toast.getBoundingClientRect();
+        scatter(box.left+box.width/2,box.top,18);
+      }
+      setTimeout(()=>toast.hidden=true,2400);
+      const url=new URL(location.href);
+      if(preview)url.hash=url.hash.replace(/&saved=[a-z-]+/,"");
+      else url.searchParams.delete("saved");
+      history.replaceState(history.state,"",url);
+    }
     if (previous === "chat" && main.querySelector(".dock") && !reduced.matches && main.animate) {
       const outgoing = changes.flatMap(change => [...change.removedNodes]).find(node => node.classList?.contains("chat"));
       if (outgoing) {
@@ -621,3 +664,82 @@ document.addEventListener("click",event=>{
     wait.scrollIntoView({block:"center"});
   });
 })();
+
+// Keep destructive actions separate from one-tap completion.
+document.addEventListener("submit",event=>{
+  const form=event.target;
+  const message={
+    "/withdraw-task":"撤回这项练习？已提交内容会留在练习历史。",
+    "/revoke-devices":"其他设备将退出，下次登录需重新验证。",
+    "/migrate":"确认更换学号？其他设备将退出登录。"
+  }[form.getAttribute("action")];
+  if(form.dataset.sending || (message && !confirm(message))){
+    event.preventDefault();event.stopImmediatePropagation();return;
+  }
+  if(form.method!=="post" || location.pathname.includes("/preview/"))return;
+  queueMicrotask(()=>{
+    if(!form.isConnected || event.defaultPrevented)return;
+    form.dataset.sending="1";
+  });
+},true);
+window.addEventListener("pageshow",()=>document.querySelectorAll("[data-sending]").forEach(f=>delete f.dataset.sending));
+
+// Short-lived brass flecks, with no idle animation loop.
+function scatter(x,y,count){
+  if(reduced.matches || !Element.prototype.animate || document.hidden)return;
+  const parent=document.querySelector("dialog[open]") || document.body;
+  if(parent.querySelector(".glint") && count<10)return;
+  for(let i=0;i<count;i++){
+    const dot=document.createElement("i");
+    dot.className="glint";dot.setAttribute("aria-hidden","true");
+    const size=1.6+Math.random()*2.1;
+    const dx=(Math.random()-.5)*(count>10?195:95),dy=-(12+Math.random()*(count>10?66:37));
+    Object.assign(dot.style,{left:x+"px",top:y+"px",width:size+"px",height:size+"px",
+      backgroundColor:["#d28c41","#f6cd86","#ad6e34"][i%3]});
+    parent.append(dot);
+    const effect=dot.animate([
+      {transform:"translate(0,0) scale(.4)",opacity:0},
+      {transform:"translate("+dx*.45+"px,"+dy*.7+"px)",opacity:.95,offset:.32},
+      {transform:"translate("+dx+"px,"+dy+"px) scale(.2)",opacity:0}
+    ],{duration:620+Math.random()*340,delay:Math.random()*65,easing:"cubic-bezier(.2,.65,.38,1)",fill:"both"});
+    effect.onfinish=effect.oncancel=()=>dot.remove();
+  }
+}
+function illuminate(event){
+  if(reduced.matches)return;
+  const target=event.target.closest("button:enabled,.cover nav a,.dock a");
+  if(!target)return;
+  const rect=target.getBoundingClientRect();
+  target.style.setProperty("--light-x",event.clientX-rect.left+"px");
+  target.style.setProperty("--light-y",event.clientY-rect.top+"px");
+  if(event.type==="pointerdown" && target.matches(".cover nav a,[data-picker],[data-assign],.dock [data-tab=assistant]"))
+    scatter(event.clientX,event.clientY,8);
+}
+document.addEventListener("pointerdown",illuminate,{passive:true});
+document.addEventListener("pointermove",event=>{
+  if(event.pointerType==="mouse")illuminate(event);
+},{passive:true});
+
+// Retain in-progress lesson edits if a server request fails.
+if(!location.pathname.includes("/preview/")) document.addEventListener("submit",async event=>{
+  const form=event.target;
+  if(event.defaultPrevented || !/^\/(mark-lesson|assign-practice|revise|undo|withdraw-task|repair|complete-task|extra|log)$/.test(form.getAttribute("action")))return;
+  event.preventDefault();
+  form.dataset.sending="1";
+  try {
+    const response=await fetch(form.action,{method:"POST",body:new URLSearchParams(new FormData(form))});
+    if(response.ok && response.redirected){
+      location.assign(response.url);
+      return;
+    }
+    const page=new DOMParser().parseFromString(await response.text(),"text/html");
+    throw new Error(page.querySelector("main p")?.textContent || "提交未完成，请检查登录状态。");
+  } catch(error){
+    delete form.dataset.sending;
+    const alert=form.querySelector("[role=alert]")||document.createElement("p");
+    alert.setAttribute("role","alert");
+    alert.textContent=error instanceof TypeError?"网络异常，输入内容已保留。请核对提交结果后重试。":error.message;
+    form.prepend(alert);
+    alert.scrollIntoView({block:"center"});
+  }
+});

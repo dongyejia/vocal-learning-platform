@@ -19,6 +19,7 @@ function runtime() {
 let persistent = true;
 let stage = "正在下载预览组件";
 let busy = false;
+let submitting;
 let currentSession = "";
 try { currentSession = sessionStorage.getItem("class-session") || ""; } catch {}
 const locked = work => navigator.locks?.request
@@ -82,16 +83,17 @@ function syncFS(py, read) {
 async function loadRuntime() {
   if(typeof WebAssembly==="undefined") throw Error("当前浏览器不支持运行组件，请用系统浏览器打开。");
   stage="正在下载预览组件";
-  const [py, app, adapter] = await Promise.all([
+  const [py, app, adapter, classroom] = await Promise.all([
     (async()=>{
       await Promise.race([cacheReady,new Promise(resolve=>setTimeout(resolve,450))]);
       const {loadPyodide}=await import(runtimeURL+"pyodide.mjs");
       return loadPyodide({indexURL:runtimeURL,packages:["sqlite3","ssl","hashlib"]});
     })(),
-    source("../app.py?v=fast-1"), source("./adapter.py?v=concert-1")
+    source("../app.py?v=core-1"), source("./adapter.py?v=core-1"), source("../classroom.py?v=core-1")
   ]);
   stage="正在加载数据库组件";
   py.FS.writeFile("/home/pyodide/app.py", app);
+  py.FS.writeFile("/home/pyodide/classroom.py", classroom);
   py.FS.mkdir("/class-data");
   stage="正在打开本机数据";
   // Without cross-tab locking, keep this tab isolated instead of racing writes.
@@ -160,8 +162,8 @@ async function visit(path, method="GET", fields="") {
       if (id !== revision) return;
       remember(result.session);
       const doc = new DOMParser().parseFromString(result.html,"text/html");
-      if (method==="POST" && result.status===400 && ["/login","/change-code","/recover"].includes(path)) {
-        const form=main.querySelector('form[action="'+path+'"]');
+      if (method==="POST" && result.status===400) {
+        const form=submitting?.isConnected ? submitting : null;
         if (form) {
           const message=form.querySelector("[role=alert]") || document.createElement("p");
           message.setAttribute("role","alert");
@@ -176,6 +178,7 @@ async function visit(path, method="GET", fields="") {
           (path==="/recover" && new URLSearchParams(fields).get("role")==="teacher"))) {
         try { localStorage.setItem("teacher-code-set","1"); } catch {}
       }
+      document.querySelector("dialog[open]")?.close();
       main.replaceChildren(...doc.querySelector("main").childNodes);
       for (const a of main.querySelectorAll('a[href^="/"]')) a.setAttribute("href","#"+a.getAttribute("href"));
       const route = result.path.split("?")[0];
@@ -194,11 +197,15 @@ async function visit(path, method="GET", fields="") {
   } finally {
     clearInterval(meter);
     busy=false;
+    if(submitting)delete submitting.dataset.sending;
   }
 }
 document.addEventListener("submit",event=>{
   const form=event.target;
   event.preventDefault();
+  if(busy && form.method==="post")return;
+  submitting=form;
+  if(form.method==="post")form.dataset.sending="1";
   const fields=new URLSearchParams(new FormData(form)).toString();
   if(form.method.toLowerCase()==="get") visit("/?"+fields);
   else visit(form.getAttribute("action"),"POST",fields);

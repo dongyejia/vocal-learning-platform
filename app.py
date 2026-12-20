@@ -1,4 +1,5 @@
 """本地声乐课试点。运行 python app.py，教师首次设置凭据见终端。"""
+import classroom as room
 import base64
 import calendar
 import datetime as dt
@@ -73,6 +74,7 @@ def setup():
             d.execute("alter table grants add column expires integer")
         if "status" not in {r[1] for r in d.execute("pragma table_info(ratings)")}:
             d.execute("alter table ratings add column status text")
+        room.install(d)
         if not d.execute("select 1 from users where id=0").fetchone():
             code = secrets.token_urlsafe(24)
             d.execute("insert into users values(0,NULL,'教师',NULL,?)",(digest(code),))
@@ -140,13 +142,16 @@ def inline_links(value):
     parts.append(e(value[start:]))
     return "".join(parts).replace("\n","<br>")
 
-def avatar(name,image,uid):
+def avatar(name,image,uid,lazy=False):
     content=f'<img src="data:image/jpeg;base64,{e(image)}" alt="">' if image else e(name.strip()[-2:])
+    if image and lazy:
+        version=room.fingerprint(image)[:16]
+        content=f'<img loading="lazy" decoding="async" src="/photo?uid={uid}&amp;v={version}" alt="">'
     tone=f' data-tone="{uid % 6}"' if not image else ""
     return f'<span class="avatar"{tone} aria-hidden="true">{content}</span>'
 
-def contact_line(person,status,show_number=False):
-    photo=avatar(person["name"],person["image"],person["id"])
+def contact_line(person,status,show_number=False,lazy=False):
+    photo=avatar(person["name"],person["image"],person["id"],lazy)
     number=person["num"] or ""
     suffix=f' · 尾号 {e(number[-3:])}' if len(number)>3 else ""
     if show_number and number:
@@ -195,10 +200,16 @@ class Page(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    demo_chat=False
+    browser_key=""
+
     def go(self,to,cookie=None):
         self.send_response(303)
+        flags="; Path=/; HttpOnly; SameSite=Strict"+("; Secure" if os.getenv("VOCAL_HTTPS")=="1" else "")
+        if self.browser_key:
+            self.send_header("Set-Cookie",f"teacher_device={self.browser_key}; Max-Age=2592000"+flags)
         if cookie:
-            self.send_header("Set-Cookie",f"session={cookie}; Path=/; HttpOnly; SameSite=Strict")
+            self.send_header("Set-Cookie",f"session={cookie}"+flags)
         self.send_header("Location",to)
         self.end_headers()
 
@@ -218,6 +229,7 @@ class Page(BaseHTTPRequestHandler):
         d.row_factory=sqlite3.Row
         try:
             cookies=SimpleCookie(self.headers.get("Cookie",""))
+            self.device=cookies["teacher_device"].value if "teacher_device" in cookies else ""
             token=cookies["session"].value if "session" in cookies else ""
             row=d.execute("select u.* from users u join sessions s on u.id=s.uid where token=? and expires>unixepoch()",(token,)).fetchone()
             if post:
@@ -244,14 +256,20 @@ class Page(BaseHTTPRequestHandler):
             check(len(pw)>=8,"学生密码至少需要 8 个字符")
         if act=="register":
             check(num and len(num)<=40 and p["name"].strip(),"请填写姓名和学号")
+            d.execute("begin immediate")
+            ticket=room.redeem(d,"invite",num,0,p.get("activation",""))
+            check(ticket["name"]==p["name"].strip(),"请填写教师登记的姓名")
             recovery=secrets.token_urlsafe(16)
             d.execute("insert into users(num,name,pass,recovery) values(?,?,?,?)",(num,p["name"].strip(),digest(pw),digest(recovery)))
+            d.execute("insert into cohorts values(last_insert_rowid(),?)",(ticket["cohort"],))
             d.commit()
             return self.html(card("保存你的找回码",f'<p>忘记密码时使用，请单独保存。</p><code>{recovery}</code><p><a href="/student">去登录</a></p>'))
         if act in ("login","recover","change-code"):
             # Serialize credential verification and session creation with code changes.
             d.execute("begin immediate")
             target=d.execute("select * from users where id=0" if teacher else "select * from users where num=?",() if teacher else (num,)).fetchone()
+            if act=="login":
+                check(target,"登录信息有误")
             if act in ("recover","change-code"):
                 if act=="change-code":
                     check(user and user["id"]==0 and d.execute(
@@ -260,18 +278,90 @@ class Page(BaseHTTPRequestHandler):
                     check(verify(p["current"],target["pass"]),"当前授权码不正确")
                     check(pw==p["confirm"] and pw!=p["current"],"两次输入的新授权码须一致，并且与当前授权码不同")
                 else:
-                    check(target and verify(p["key"],target["recovery"]),"找回码或学号有误")
+                    check(target,"找回码或学号有误")
+                    if not verify(p["key"],target["recovery"]):
+                        check(not teacher,"教师恢复码有误")
+                        room.redeem(d,"reset",num,target["id"],p["key"])
+                    if not teacher:
+                        d.execute("delete from tickets where uid=? and purpose='reset'",(target["id"],))
                     if teacher and p.get("intent")=="setup":
                         check(not target["pass"],"已设置授权码，请使用找回授权码入口")
                 d.execute("update users set pass=? where id=?",(digest(pw),target["id"]))
                 d.execute("delete from sessions where uid=?",(target["id"],))
-            else: check(target and verify(pw,target["pass"]),"登录信息有误")
+                if teacher:
+                    d.execute("delete from devices")
+                room.event(d,target["id"],"重设登录凭据",target["id"])
+            else:
+                if teacher and not self.demo_chat:
+                    trusted=d.execute("select 1 from devices where hash=? and expires>unixepoch()",
+                                      (room.fingerprint(self.device),)).fetchone()
+                    check(trusted or verify(p.get("device_key",""),target["recovery"]),
+                          "新设备请展开验证栏，输入教师恢复码")
+                room.login_check(d,"teacher" if teacher else "student:"+num, target and verify(pw,target["pass"]))
+            if teacher:
+                d.execute("delete from failures where scope='teacher'")
+                if not self.demo_chat:
+                    self.browser_key=secrets.token_urlsafe(32)
+                    d.execute("delete from devices where hash=? or expires<=unixepoch()",(room.fingerprint(self.device),))
+                    d.execute("insert into devices values(?,?,unixepoch()+2592000,unixepoch())",
+                              (room.fingerprint(self.browser_key),self.headers.get("User-Agent","")[:160]))
+                room.event(d,0,"教师登录",0)
+            else:
+                d.execute("delete from failures where scope=?",("student:"+num,))
+            d.execute("delete from sessions where expires<=unixepoch() or token=?",(token,))
             key=secrets.token_urlsafe(32)
             d.execute("insert into sessions values(?,?,unixepoch()+43200)",(key,target["id"]))
             d.commit()
             return self.go("/profile?updated=code" if act=="change-code" else "/",key)
         check(user is not None,"请先登录")
         uid=user["id"]
+        if act not in ("ai","doc"):
+            d.execute("begin immediate")
+            check(d.execute("select 1 from sessions where uid=? and token=? and expires>unixepoch()",(uid,token)).fetchone(),"请重新登录")
+        if act in ("invite","reset","transfer","cohort","revoke-devices"):
+            check(uid==0,"仅限教师")
+            if act=="revoke-devices":
+                d.execute("delete from sessions where uid=0 and token<>?",(token,))
+                d.execute("delete from devices where hash<>?",(room.fingerprint(self.device),))
+                room.event(d,0,"退出其他设备",0)
+                d.commit()
+                return self.go("/profile")
+            if act=="invite":
+                lines=[line.split() for line in p["names"].splitlines() if line.strip()]
+                check(1<=len(lines)<=100,"每次可导入 1 至 100 名学生")
+                codes=[]
+                seen=set()
+                for line in lines:
+                    check(len(line) in (2,3) and all(len(v)<=40 for v in line),"每行填写学号、姓名和可选分组，用空格分隔")
+                    number,name=line[:2]
+                    check(number not in seen and not d.execute("select 1 from users where num=?",(number,)).fetchone(),"学号重复或已注册："+number)
+                    seen.add(number)
+                    code=room.issue(d,act,number,0,name,line[2] if len(line)>2 else "")
+                    codes.append(f'<p>{e(number)} · {e(name)}　<code>{code}</code></p>')
+                room.event(d,0,"生成学生激活码",0)
+                title="学生激活码 · 7 天有效"
+                msg="".join(codes)
+            else:
+                student=d.execute("select * from users where id=? and id>0",(p["uid"],)).fetchone()
+                check(student,"学生不存在")
+                sid=student["id"]
+                if act=="cohort":
+                    label=p["label"].strip()
+                    check(len(label)<=40,"分组名称过长")
+                    d.execute("insert or replace into cohorts values(?,?)",(sid,label))
+                    d.commit()
+                    return self.go("/?uid="+str(sid))
+                if act=="reset":
+                    num=student["num"]
+                else:
+                    check(0<len(num)<=40 and not d.execute("select 1 from users where num=?",(num,)).fetchone(),"新学号不可用")
+                    d.execute("delete from tickets where purpose='transfer' and uid=?",(sid,))
+                title="密码重置码 · 15 分钟有效" if act=="reset" else "迁移码 · 7 天有效"
+                code=room.issue(d,act,num,sid)
+                msg=f'<p>{e(student["name"])} · {e(num)}　<code>{code}</code></p>'
+                room.event(d,0,"生成"+title.split(" ")[0],sid)
+            d.commit()
+            return self.html(card(title,msg+'<small>仅显示一次。请核验身份后分别私发，重新生成会使旧码失效。</small><p><a href="/">返回我的学生</a></p>'))
         if act=="logout":
             d.execute("delete from sessions where token=?",(token,))
         elif act=="profile":
@@ -286,7 +376,13 @@ class Page(BaseHTTPRequestHandler):
                 d.execute("insert or replace into avatars values(?,?)",(uid,image))
             else: d.execute("delete from avatars where uid=?",(uid,))
         elif act=="migrate":
-            check(uid and verify(pw,user["pass"]) and num and len(num)<=40,"请核对密码及新学号")
+            current=d.execute("select pass from users where id=?",(uid,)).fetchone()
+            check(uid and verify(pw,current["pass"]) and num and len(num)<=40,"请核对密码及新学号")
+            room.redeem(d,"transfer",num,uid,p.get("activation",""))
+            d.execute("delete from tickets where uid=? or num=?",(uid,num))
+            d.execute("delete from failures where scope=?",("student:"+num,))
+            d.execute("delete from sessions where uid=? and token<>?",(uid,token))
+            room.event(d,uid,"学号迁移",uid)
             d.execute("update users set num=? where id=?",(num,uid))
         elif act=="request":
             owner=(d.execute("select id from users where id=?",(p["owner"],)) if "owner" in p
@@ -309,7 +405,7 @@ class Page(BaseHTTPRequestHandler):
                 check(changed.rowcount,"这条申请或授权已失效，请刷新通讯录")
         elif act in ("doc","ai"):
             target=int(p.get("uid",uid))
-            day=dt.date.fromisoformat(p.get("day",dt.date.today().isoformat())).isoformat()
+            day=dt.date.fromisoformat(p.get("day",dt.datetime.now(BEIJING).date().isoformat())).isoformat()
             check(uid==0 or uid==target,"无权使用该学生的学习记录")
             if target:
                 check(d.execute("select 1 from users where id=?",(target,)).fetchone(),"学生不存在")
@@ -324,9 +420,11 @@ class Page(BaseHTTPRequestHandler):
             day=dt.date.fromisoformat(p["day"]).isoformat()
             check(d.execute("select 1 from users where id=? and id>0",(target,)).fetchone(),"学生不存在")
             check(uid==0 or uid==target,"无权修改此空间")
-            if act=="task":
+            if act in ("revise","withdraw-task","undo"):
+                room.change_task(d,uid,target,day,act,p)
+            elif act=="task":
                 check(uid==0 and p["kind"] in TYPES and p["title"].strip(),"请填写练习内容")
-                d.execute("insert into tasks(uid,day,kind,title) values(?,?,?,?)",(target,day,p["kind"],p["title"]))
+                room.add_task(d,target,day,p["kind"],p["title"])
             elif act=="mark-lesson":
                 check(uid==0,"仅教师可标记评价")
                 changes=json.loads(p["changes"])
@@ -346,14 +444,22 @@ class Page(BaseHTTPRequestHandler):
                 check(uid==0,"仅教师可布置练习")
                 selected=[key[5:] for key in p if key.startswith("pick_")]
                 check(0<len(selected)<=150,"请至少选一项练习，单次最多 150 项")
+                recipients={target}|{int(k[5:]) for k in p if k.startswith("also_")}
+                check(len(recipients)<=100 and all(d.execute("select 1 from users where id=? and id>0",(sid,)).fetchone() for sid in recipients),"请核对接收学生")
                 for index in selected:
                     kind=p.get("kind_"+index,"").strip()
                     title=p.get("title_"+index,"").strip() or kind
                     check(0<len(kind)<=60 and len(title)<=1000,"请核对练习名称和要求")
-                    d.execute("""insert into tasks(uid,day,kind,title)
-                        select ?,?,?,? where not exists
-                        (select 1 from tasks where uid=? and day=? and kind=? and title=?)""",
-                        (target,day,kind,title)*2)
+                    for sid in recipients:
+                        room.add_task(d,sid,day,kind,title)
+                for sid in recipients:
+                    room.event(d,uid,"布置练习",sid)
+            elif act=="repair":
+                check(uid==0,"仅教师可要求更新附件")
+                item=d.execute("select note,url from tasks join logs on task=id where uid=? and day=? and id=?",(target,day,p["task"])).fetchone()
+                check(item and LINK.search(record_text(*item)),"未找到已提交的附件链接")
+                d.execute("insert or ignore into repairs values(?)",(p["task"],))
+                room.event(d,uid,"请求更新附件",target)
             elif act=="complete-task":
                 check(uid==target,"仅本人可打卡")
                 check(d.execute("select 1 from tasks where id=? and uid=? and day=?",(p["task"],uid,day)).fetchone(),"练习与日期不匹配")
@@ -376,11 +482,16 @@ class Page(BaseHTTPRequestHandler):
                     d.execute("insert or replace into extra values(?,?,?,?)",(uid,day,p["note"],url))
                 else:
                     check(d.execute("select 1 from tasks where id=? and uid=? and day=?",(p["task"],uid,day)).fetchone(),"练习与日期不匹配")
+                    if d.execute("select 1 from repairs where task=?",(p["task"],)).fetchone():
+                        check(LINK.search(record_text(p["note"],url)),"请附上可访问的 HTTPS 链接")
+                        d.execute("delete from repairs where task=?",(p["task"],))
                     d.execute("insert or replace into logs values(?,?,?)",(p["task"],p["note"],url))
             else: raise ValueError("未知操作")
+            if act=="mark-lesson":
+                room.event(d,uid,"课堂评价",target)
             d.commit()
             panel = {"mark-lesson":"review","task":"practice","rating":"review","remove-rating":"review","log":"practice","extra":"practice"}.get(act,"practice")
-            return self.go("/?"+urlencode({"uid":target,"day":day,"panel":panel}))
+            return self.go("/?"+urlencode({"uid":target,"day":day,"panel":panel,"saved":act}))
         d.commit()
         if act in ("profile","avatar","migrate"):
             return self.go("/profile")
@@ -411,6 +522,7 @@ class Page(BaseHTTPRequestHandler):
         if error: body+=f'<p role="status">{e(error)}</p>'
         if getattr(self,"demo_chat",False): body+='<small>本机演示回复 · 尚未连接飞书和 DeepSeek</small>'
         elif not os.environ.get("DEEPSEEK_API_KEY"): body+='<small>当前服务尚未连接 DeepSeek。</small>'
+        else: body+='<small>内容由 AI 生成。请勿提交个人隐私，每人每天限 20 次。</small>'
         docs=d.execute("select title,url from docs order by id desc").fetchall()
         if docs:
             body+=details("知识库","".join(f'<p>{e(t)}{media(u)}</p>' for t,u in docs))
@@ -431,6 +543,7 @@ class Page(BaseHTTPRequestHandler):
         def display(error):
             return self.assistant_page(d,uid,target,day,raw,error)
         check(p.get("mode")!="教师反馈草稿" and not re.search(r"[@＠]教师反馈草稿",raw),"该功能已取消")
+        if len(raw)>4000: return display("问题请控制在 4000 字以内")
         mentions=list(re.finditer(r"(?<![a-zA-Z0-9_.])[@＠](飞书知识库|知识库|月度总结)",raw))
         if len(mentions)>1:
             return display("每条消息请选择一个来源。")
@@ -445,6 +558,9 @@ class Page(BaseHTTPRequestHandler):
         if mode in ("课程问答","通用对话") and not question:
             return display(error="请输入想问的问题。")
         if not key and not getattr(self,"demo_chat",False): return display(error="当前环境尚未连接 DeepSeek。你的问题已保留。")
+        person=d.execute("select name,num from users where id=?",(target,)).fetchone() if target else None
+        def clean(value):
+            return room.clean(value,person)
         context=""
         if mode=="课程问答":
             docs=d.execute("select title,body,url from docs order by id desc limit 40").fetchall()
@@ -458,7 +574,8 @@ class Page(BaseHTTPRequestHandler):
             extra=d.execute("select day,'其他',note from extra where uid=? and day between ? and ?",(target,start,end))
             ratings_list=list(ratings)
             task_list=list(tasks)
-            records=[list(row) for row in (*ratings_list,*task_list,*extra)]
+            records=[[row[0],*(clean(v) if isinstance(v,str) else v for v in row[1:])]
+                     for row in (*ratings_list,*task_list,*extra)]
             context=json.dumps({"起止日期":[start,end],"评价项数":len(ratings_list),
                                 "练习总数":len(task_list),"已打卡":sum(t[3] for t in task_list),
                                 "记录":records},ensure_ascii=False)[:24000]
@@ -469,11 +586,11 @@ class Page(BaseHTTPRequestHandler):
                       "月度总结":"仅根据所给月份的记录总结学习表现和练习完成情况，避免虚构听评。"}
         data={"model":os.getenv("DEEPSEEK_MODEL","deepseek-flash"),"messages":[
             {"role":"system","content":"你是声乐课程助教。"+instructions[mode]},
-            {"role":"user","content":json.dumps([mode,context,prompt],ensure_ascii=False)}],"max_tokens":1000}
+            {"role":"user","content":json.dumps([mode,context,clean(prompt)],ensure_ascii=False)}],"max_tokens":1000}
         recent=d.execute("select question,answer from chat_turns where owner=? and student=? and day=? and mode=? order by id desc limit 6",(uid,target,day,mode)).fetchall()
         turns=[]
         for item in reversed(recent):
-            turns.extend([{"role":"user","content":item["question"]},{"role":"assistant","content":item["answer"]}])
+            turns.extend([{"role":"user","content":clean(item["question"])},{"role":"assistant","content":clean(item["answer"])}])
         data["messages"][1:1]=turns
         if getattr(self,"demo_chat",False):
             if mode=="课程问答":
@@ -485,6 +602,10 @@ class Page(BaseHTTPRequestHandler):
                 result+=f"练习打卡 {sum(t[3] for t in task_list)}/{len(task_list)} 项。" if task_list else "本月暂无布置的练习。"
             else: result="这是对话预览。真实的声乐问答在服务器接入 DeepSeek 后启用。"
         else:
+            try:
+                room.reserve(d,uid,dt.datetime.now(BEIJING).date().isoformat())
+            except ValueError as ex:
+                return display(str(ex))
             req=urllib.request.Request("https://api.deepseek.com/chat/completions",data=json.dumps(data).encode(),headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"})
             try:
                 with urllib.request.urlopen(req,timeout=45) as response:
@@ -509,7 +630,7 @@ class Page(BaseHTTPRequestHandler):
             body+=form("avatar","","恢复姓名头像",{"image":""})
         body+=form("profile",field("姓名","name",val=user["name"]),"保存姓名")
         if uid:
-            change=field("新学号","num")+credential("当前密码")
+            change=field("新学号","num")+field("教师发放的迁移码","activation")+credential("当前密码")
             body+=details("账号迁移 · 更换学号",'<p>用新学号登录，保留原有学习记录和授权关系。新学号须未注册。</p>'+form("migrate",change,"确认迁移"))
             body+=f'<small>当前学号　{e(user["num"])}</small>'
         else:
@@ -518,6 +639,16 @@ class Page(BaseHTTPRequestHandler):
                     credential("确认新授权码",True,"confirm"))
             body+=details("更换教师授权码","<p>保留全部课堂记录，其他设备需使用新授权码登录。</p>"+
                           form("change-code",fields,"确认更换"))
+        if uid==0:
+            sessions=d.execute("select count(*) from sessions where uid=0 and expires>unixepoch()").fetchone()[0]
+            labels=[]
+            for device in d.execute("select * from devices where expires>unixepoch() order by seen desc"):
+                current="本机" if device["hash"]==room.fingerprint(self.device) else "其他设备"
+                stamp=dt.datetime.fromtimestamp(device["seen"],BEIJING).strftime("%m-%d %H:%M")
+                labels.append(f'<p>{current} · {stamp}<br><small>{e(device["agent"])}</small></p>')
+            body+=details(f"登录管理 · {sessions} 个有效会话","".join(labels)+form("revoke-devices","","退出并移除其他设备",{"confirm":1}))
+            logs=d.execute("select action,subject,stamp from events where actor=0 order by id desc limit 20")
+            body+=details("最近操作","".join(f'<p>{dt.datetime.fromtimestamp(r[2],BEIJING):%m-%d %H:%M}　{e(r[0])}</p>' for r in logs))
         body+=FEEDBACK+form("logout","","退出登录")
         self.html(body+'</section>'+mobile_nav(d,uid,"profile"))
 
@@ -574,7 +705,7 @@ class Page(BaseHTTPRequestHandler):
                     status=expiry_label(person["expires"]) if active else "需申请"
                     if person["expired"]: status="已到期"
                     if person["state"]=="pending": status="等待同意"
-                body+=f'<a class="person" href="{url}" data-entry>'+contact_line(person,status,uid==0)+'</a>'
+                body+=f'<a class="person" href="{url}" data-entry>'+contact_line(person,status,uid==0,not self.demo_chat)+'</a>'
             body+='</div><p data-empty hidden>没有找到匹配的成员。</p>'
         self.html(body+'</section>'+mobile_nav(d,uid,"contacts"))
 
@@ -604,9 +735,10 @@ class Page(BaseHTTPRequestHandler):
               select t.uid,count(*) as total,count(l.task) as done
               from tasks t left join logs l on t.id=l.task where t.day=? group by t.uid
             )
-            select u.id,u.name,u.num,a.image,coalesce(marks,0) as marks,
+            select u.id,u.name,u.num,c.label,a.image,coalesce(marks,0) as marks,
                    coalesce(total,0) as total,coalesce(done,0) as done
             from users u left join avatars a on a.uid=u.id
+            left join cohorts c on c.uid=u.id
             left join evaluation r on r.uid=u.id left join practice p on p.uid=u.id
             where u.id>0 order by u.name,u.id
         """,(day,day)).fetchall()
@@ -620,22 +752,38 @@ class Page(BaseHTTPRequestHandler):
               <button data-group="marked" aria-pressed="false">已评价<strong>{marked}</strong></button>
               <button data-group="pending" aria-pressed="false">待打卡<strong>{pending}</strong></button>
             </div>'''
+        body+=details("邀请学生",form("invite",'<label>每行填写学号、姓名、分组（选填）<textarea name="names" rows="4" required placeholder="2026001 李明 本科一年级"></textarea></label><small>可从表格粘贴多行。重新生成后原激活码失效。</small>',"生成激活码"))
         if students:
+            groups=sorted({r["label"] for r in students if r["label"]})
+            options="".join(f'<option>{e(g)}</option>' for g in groups)
+            body+=f'<div class="roster-tools"><select aria-label="按分组筛选" data-cohort><option value="">全部分组</option>{options}</select><button type="button" data-group="unmarked" aria-pressed="false">未评价</button><button type="button" data-group="recent" aria-pressed="false">最近查看</button></div>'
             body+='<input type="search" data-filter placeholder="搜索姓名或学号" aria-label="搜索姓名或学号">'
         for row in students:
             marks,total,done=row["marks"],row["total"],row["done"]
             text=f'评价 {marks} 项' if marks else "未评价"
             progress=f'打卡 {done}/{total}' if total else "未布置"
-            groups=("marked " if marks else "")+("pending" if total>done else "")
+            groups=("marked " if marks else "unmarked ")+("pending" if total>done else "")
             link="/?"+urlencode({"uid":row["id"],"day":day})
-            body+=f'''<a class="student-row" data-entry data-groups="{groups}" href="{e(link)}">
-                {avatar(row["name"],row["image"],row["id"])}
-                <span><strong>{e(row["name"])}</strong><small>{e(row["num"])}</small></span>
+            body+=f'''<a class="student-row" data-entry data-id="{row["id"]}" data-label="{e(row["label"] or "")}" data-groups="{groups}" href="{e(link)}">
+                {avatar(row["name"],row["image"],row["id"],not self.demo_chat)}
+                <span><strong>{e(row["name"])}</strong><small>{e(row["num"])} {e(row["label"] or "")}</small></span>
                 <span class="summary"><small>{text}</small><small>{progress}</small></span></a>'''
         body+='<p data-empty hidden>没有符合条件的学生。</p>' if students else '<p>学生注册后会出现在这里。</p>'
         self.html(body+'</section>'+mobile_nav(d,0,"home","/assistant?uid=0&day="+day))
 
     def view(self,d,user,path,q):
+        if path=="/photo":
+            check(user is not None,"请先登录")
+            image=d.execute("select image from avatars where uid=?",(int(q["uid"]),)).fetchone()
+            check(image and q.get("v")==room.fingerprint(image[0])[:16],"头像已更新")
+            data=base64.b64decode(image[0])
+            self.send_response(200)
+            self.send_header("Content-Type","image/jpeg")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Cache-Control","private, max-age=3600")
+            self.send_header("Content-Length",str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
         if path=="/library":
             return self.go("/")
         if user and path in ("/student","/teacher") and (path=="/teacher")==(user["id"]==0):
@@ -667,20 +815,22 @@ class Page(BaseHTTPRequestHandler):
                 if mode in ("setup","recover"):
                     body=form("recover",field("教师恢复码","key","password")+credential("新授权码",True),"设置并登录" if mode=="setup" else "重置并登录",{**role,"intent":mode})+'<a class="auth-help" href="/teacher">返回登录</a>'
                 else:
+                    if not self.demo_chat:
+                        body=body.replace("<button>登录",details("新设备验证",field("教师恢复码（首次登录本设备时填写）","device_key","password",required=False))+"<button>登录")
                     body=body.replace("<button>登录",'<a class="auth-help" href="/teacher?mode=recover">忘记授权码？</a><button>登录')
                     body+='<a class="auth-help" href="/teacher?mode=setup">首次使用 · 设置授权码</a>'
             else:
                 mode=q.get("mode","login")
                 title={"register":"学生注册","recover":"找回密码"}.get(mode,"学生登录")
                 if mode=="recover":
-                    body=form("recover",ident+field("注册时保存的找回码","key","password")+credential("新密码"),"重置并登录",role)+'<a class="auth-help" href="/student">返回登录</a>'
+                    body=form("recover",ident+field("注册找回码或教师发放的重置码","key","password")+credential("新密码"),"重置并登录",role)+'<a class="auth-help" href="/student">返回登录</a>'
                 else:
                     tabs='<nav class="auth-tabs" aria-label="学生账号">'
                     for key,text,url in [("login","登录","/student"),("register","注册","/student?mode=register")]:
                         current=' aria-current="page"' if mode==key else ""
                         tabs+=f'<a href="{url}"{current}>{text}</a>'
                     if mode=="register":
-                        body=form("register",ident+field("姓名","name")+credential("自设密码"),"注册")
+                        body=form("register",ident+field("姓名","name")+field("教师发放的激活码","activation")+credential("自设密码"),"注册")
                     else:
                         body=body.replace('<button>登录', '<a class="auth-help" href="/student?mode=recover">忘记密码？</a><button>登录')
                     body=tabs+"</nav>"+body
@@ -725,11 +875,26 @@ class Page(BaseHTTPRequestHandler):
             if teacher:
                 body+=f'<a class="switch-student" href="/?day={day}">切换学生 ›</a>'
             body+='</div>'
+            if teacher:
+                cohort=d.execute("select label from cohorts where uid=?",(target,)).fetchone()
+                admin=form("cohort",field("分组或年级","label",val=cohort[0] if cohort else "",required=False),"保存分组",{"uid":target})
+                admin+=details("协助找回密码",form("reset","<small>请先核实学生身份。</small>","生成一次性重置码",{"uid":target}))
+                admin+=details("协助迁移学号",form("transfer",field("已核验的新学号","num"),"生成迁移码",{"uid":target}))
+                body+=details("学生管理",admin)
+            if uid==target:
+                fixes=d.execute("select t.day,t.title from tasks t join repairs r on t.id=r.task where uid=? order by day",(uid,)).fetchall()
+                if fixes:
+                    body+=details(f"附件待更新 · {len(fixes)} 项","".join(f'<p><a href="/?day={r[0]}&amp;panel=practice">{r[0]} · {e(r[1])}</a></p>' for r in fixes))
+                backlog=d.execute("""select day,count(*) from tasks t where uid=? and not exists
+                    (select 1 from logs where task=t.id) group by day order by day""",(target,)).fetchall()
+                if backlog:
+                    links="".join(f'<a href="/?day={r[0]}&amp;panel=practice">{r[0]}　{r[1]} 项</a>' for r in backlog)
+                    body+=details(f"全部待办 · {sum(r[1] for r in backlog)} 项",f'<nav class="backlog">{links}</nav>')
             panels={"review":"评价体系","practice":"课后练习"}
             panel=q.get("panel","review" if teacher else "practice")
             if panel not in panels: panel="practice"
             hidden={"uid":target,"day":day}
-            days=d.execute("select day from tasks where uid=? union select day from ratings where uid=? union select day from extra where uid=?",(target,)*3)
+            days=d.execute("select day from tasks where uid=? union select day from ratings where uid=? union select day from extra where uid=? union select day from history where uid=?",(target,)*4)
             body+=lesson_calendar(target,day,panel,q.get("month"),{x[0] for x in days})
             tasks=d.execute("select tasks.*,logs.task as submitted,logs.note,logs.url from tasks left join logs on tasks.id=logs.task where uid=? and day=? order by tasks.id",(target,day)).fetchall()
             ratings=d.execute("select kind,status,note from ratings where uid=? and day=? order by rowid",(target,day)).fetchall()
@@ -763,19 +928,37 @@ class Page(BaseHTTPRequestHandler):
                         select max(day) from tasks where uid=? and day<?) order by id""",(target,target,day)).fetchall()
                     last=[[r["kind"],r["title"]] for r in previous]
                     kinds=list(dict.fromkeys([*TYPES,*[r[0] for r in d.execute("select distinct kind from tasks order by kind")]]))
-                    work+=f'<button type="button" data-assign data-uid="{target}" data-day="{day}" data-kinds="{e(json.dumps(kinds))}" data-last="{e(json.dumps(last,ensure_ascii=False))}">批量布置练习</button>'
+                    peers=[[r[0],r[1]+" · "+r[2]] for r in d.execute("select id,name,num from users where id>0 and id<>? order by name",(target,))]
+                    work+=f'<button type="button" data-assign data-peers="{e(json.dumps(peers,ensure_ascii=False))}" data-uid="{target}" data-day="{day}" data-kinds="{e(json.dumps(kinds))}" data-last="{e(json.dumps(last,ensure_ascii=False))}">批量布置练习</button>'
+                flagged={r[0] for r in d.execute("select task from repairs join tasks on id=task where uid=? and day=?",(target,day))}
                 def task_row(t):
                     complete=t["submitted"] is not None
-                    result=f'<article class="task-row"><small>{e(t["kind"])}</small><h3>{inline_links(t["title"])}</h3>'
+                    kind=f'<small>{e(t["kind"])}</small>' if t["kind"]!=t["title"] else ""
+                    result=f'<article class="task-row">{kind}<h3>{inline_links(t["title"])}</h3>'
                     if t["note"] or t["url"]: result+=f'<p>{inline_links(record_text(t["note"],t["url"]))}</p>'
+                    values={**hidden,"task":t["id"],"submitted":int(complete)}
+                    if t["id"] in flagged and not visiting:
+                        result+='<p>附件待更新，请检查分享权限并重新保存链接。</p>'
+                    if teacher:
+                        if complete and t["id"] not in flagged and LINK.search(record_text(t["note"],t["url"])):
+                            result+=form("repair","","提醒学生更新链接",values)
+                        warning="<small>已有打卡，原提交将保留在历史中。修改后需重新打卡。</small>" if complete else ""
+                        edit=form("revise",field("练习要求","title",val=t["title"]),"保存修改",values)
+                        remove=form("withdraw-task","","撤回此练习",values)
+                        result+=details("管理练习",warning+edit+remove)
                     if uid==target:
-                        values={**hidden,"task":t["id"]}
                         if not complete: result+=form("complete-task","","完成并打卡",values)
-                        fields=record_field(t["note"],t["url"])
+                        old=None if complete else d.execute("select note,url from history where task=? and action='已撤销打卡' order by id desc limit 1",(t["id"],)).fetchone()
+                        fields=record_field(*old) if old else record_field(t["note"],t["url"])
+                        if complete:
+                            fields_note=form("undo","","撤销打卡",values)
+                            result+=details("撤销本次打卡","<small>恢复为待办，提交内容保留在历史中。</small>"+fields_note)
                         result+=details("编辑打卡记录" if complete else "附记录或作品打卡",form("log",fields,"保存打卡",values))
                     return result+"</article>"
-                if pending: work+=f'<h3>待练习 · {len(pending)}</h3>'+"".join(task_row(t) for t in pending)
-                if done: work+=details(f'已打卡 · {len(done)}',"".join(task_row(t) for t in done))
+                if pending: work+=f'<h3 class="remaining">待练习 · {len(pending)}</h3>'+"".join(task_row(t) for t in pending)
+                if done:
+                    submitted=details(f'已打卡 · {len(done)}',"".join(task_row(t) for t in done))
+                    work+=submitted.replace("<details>","<details open>",1) if flagged and not visiting else submitted
                 extra=d.execute("select note,url from extra where uid=? and day=?",(target,day)).fetchone()
                 if extra or uid==target:
                     note,url=extra or ("","")
@@ -785,8 +968,15 @@ class Page(BaseHTTPRequestHandler):
                         editor=form("extra",fields,"保存记录",hidden)
                         content+=details("编辑记录",editor) if extra else editor
                     work+=details("其他",content)
+                if not visiting:
+                    history=d.execute("select * from history where uid=? and day=? order by id desc",(target,day)).fetchall()
+                    if history:
+                        rows="".join(f'<article class="task-row"><small>{e(r["action"])} · {e(r["kind"])}</small><h3>{inline_links(r["title"])}</h3><p>{inline_links(record_text(r["note"] or "",r["url"] or ""))}</p></article>' for r in history)
+                        work+=details(f"练习历史 · {len(history)}",rows)
                 body+=card("课后练习",work)
             body+='</div>'
+        message={"repair":"已在学生首页提醒","undo":"已恢复为待办","revise":"练习已更新","withdraw-task":"练习已撤回","log":"打卡已保存","complete-task":"打卡成功","extra":"已保存","assign-practice":"练习已布置","mark-lesson":"评价已保存"}.get(q.get("saved"))
+        if message: body+=f'<div class="toast" role="status">{message}</div>'
         self.html(body+mobile_nav(d,uid,"contacts" if visiting else "home",assistant_url,visiting or teacher))
 
 if __name__=="__main__":
